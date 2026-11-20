@@ -917,3 +917,187 @@ extension ItemDetailsActionFailureTests {
         #expect(notifications.sources == [.update, .other])
     }
 }
+
+// Renewal Control draft tests. Native sheet selection/Done/Cancel needs separate runtime verification.
+extension ItemDetailsActionFailureTests {
+    @Test("Renewal Control seeds nil, disabled and enabled configurations", arguments: [0, 1, 2])
+    func renewalDecisionSeeds(mode: Int) throws {
+        var source = try item()
+        if mode > 0 { source.renewalDecisionDeadline = try CivilDate(year: 2026, month: 12, day: 9) }
+        source.renewalDecisionReminderEnabled = mode == 2
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        #expect(vm.editRenewalDecisionDeadline == source.renewalDecisionDeadline)
+        #expect(vm.editRenewalDecisionReminderEnabled == source.renewalDecisionReminderEnabled)
+        #expect(vm.item == source && repository.stored == source && repository.updateCalls == 0)
+    }
+
+    @Test("Choosing another deadline preserves opt-in; clearing disables it", arguments: [false, true])
+    func renewalDecisionSetter(enabled: Bool) throws {
+        var source = try item()
+        source.renewalDecisionDeadline = try CivilDate(year: 2026, month: 12, day: 9)
+        source.renewalDecisionReminderEnabled = enabled
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        let chosen = try CivilDate(year: 2026, month: 12, day: 10)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        #expect(vm.editRenewalDecisionDeadline == chosen)
+        #expect(vm.editRenewalDecisionReminderEnabled == enabled)
+        vm.setEditRenewalDecisionDeadline(nil)
+        #expect(vm.editRenewalDecisionDeadline == nil && !vm.editRenewalDecisionReminderEnabled)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        #expect(!vm.editRenewalDecisionReminderEnabled)
+        #expect(repository.stored == source && repository.updateCalls == 0)
+    }
+
+    @Test("Edit save and reopening retain the chosen decision configuration", arguments: [false, true])
+    func renewalDecisionSaveAndReopen(enabled: Bool) async throws {
+        let source = try item()
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        let chosen = try CivilDate(year: 2026, month: 12, day: 9)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        vm.editRenewalDecisionReminderEnabled = enabled
+        #expect(vm.canSave && vm.item == source)
+        #expect(try await vm.saveChanges())
+        #expect(repository.updateCalls == 1 && !vm.isEditing)
+        #expect(repository.stored?.renewalDecisionDeadline == chosen)
+        #expect(repository.stored?.renewalDecisionReminderEnabled == enabled)
+        vm.editSheetDidDismiss()
+        vm.startEditing()
+        #expect(vm.editRenewalDecisionDeadline == chosen && vm.editRenewalDecisionReminderEnabled == enabled)
+        vm.setEditRenewalDecisionDeadline(nil)
+        #expect(try await vm.saveChanges())
+        #expect(repository.stored?.renewalDecisionDeadline == nil)
+        #expect(repository.stored?.renewalDecisionReminderEnabled == false)
+    }
+
+    @Test("Cancelling Edit discards decision changes without persistence or reconciliation")
+    func renewalDecisionCancel() throws {
+        var source = try item()
+        source.renewalDecisionDeadline = try CivilDate(year: 2026, month: 12, day: 9)
+        source.renewalDecisionReminderEnabled = true
+        let repository = DetailsActionRepository(source)
+        let notifications = DetailsActionNotifications()
+        let vm = model(source, repository: repository, coordinator: notifications)
+        vm.startEditing()
+        vm.setEditRenewalDecisionDeadline(nil)
+        vm.cancelEditing()
+        vm.editSheetDidDismiss()
+        #expect(repository.stored == source && vm.item == source)
+        #expect(repository.updateCalls == 0 && notifications.sources.isEmpty)
+        vm.startEditing()
+        #expect(vm.editRenewalDecisionDeadline == source.renewalDecisionDeadline)
+        #expect(vm.editRenewalDecisionReminderEnabled)
+    }
+
+    @Test("Billing changes never suggest or overwrite the personal decision date")
+    func renewalDecisionIndependentOfCycle() throws {
+        let source = try item()
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        let chosen = try CivilDate(year: 2026, month: 12, day: 9)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        vm.editRenewalDecisionReminderEnabled = true
+        vm.editBillingCycle = .annual
+        vm.editAutoRenew = false
+        #expect(vm.editRenewalDecisionDeadline == chosen && vm.editRenewalDecisionReminderEnabled)
+        #expect(repository.stored == source && repository.updateCalls == 0)
+    }
+
+    @Test("Status changes retain decision metadata", arguments: [
+        ItemDetailsViewModel.ActionIntent.pause, .resume, .archive
+    ])
+    func renewalDecisionStatusPreservation(intent: ItemDetailsViewModel.ActionIntent) async throws {
+        var source = try item(status: intent == .resume ? .paused : .active)
+        source.renewalDecisionDeadline = try CivilDate(year: 2026, month: 12, day: 9)
+        source.renewalDecisionReminderEnabled = true
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        #expect(try await vm.perform(intent))
+        #expect(repository.stored?.renewalDecisionDeadline == source.renewalDecisionDeadline)
+        #expect(repository.stored?.renewalDecisionReminderEnabled == true)
+        #expect(repository.updateCalls == 1)
+    }
+
+    @Test("Past and beyond-end decision dates remain valid persisted user intent", arguments: [false, true])
+    func renewalDecisionNonBlockingDate(beyondEnd: Bool) async throws {
+        var source = try item()
+        source.autoRenew = false
+        source.endDate = try BillingCivilDay.canonicalDate(for: CivilDate(year: 2026, month: 10, day: 25))
+        let repository = DetailsActionRepository(source)
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        let chosen = try CivilDate(year: 2026, month: 10, day: beyondEnd ? 26 : 14)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        vm.editRenewalDecisionReminderEnabled = true
+        #expect(vm.canSave)
+        #expect(try await vm.saveChanges())
+        #expect(vm.item.renewalDecisionDeadline == chosen && vm.item.renewalDecisionReminderEnabled)
+        #expect(vm.item.nextChargeDate == source.nextChargeDate && vm.item.endDate == source.endDate)
+    }
+
+    @Test("Orphaned decision reminder is input error, with zero writes and no blind retry")
+    func renewalDecisionTypedInputError() async throws {
+        let source = try item()
+        let repository = DetailsActionRepository(source)
+        let notifications = DetailsActionNotifications()
+        let vm = model(source, repository: repository, coordinator: notifications)
+        vm.startEditing()
+        vm.editRenewalDecisionReminderEnabled = true
+        #expect(!vm.canSave)
+        await #expect(throws: RecurringItem.RenewalDecisionValidationError.reminderRequiresDeadline) {
+            try await vm.saveChanges()
+        }
+        #expect(vm.actionFailure?.kind == .invalidInput && vm.actionFailure?.canRetry == false)
+        #expect(vm.actionFailure?.message == ValidationErrorFormatter.localizedMessage(for:
+            RecurringItem.RenewalDecisionValidationError.reminderRequiresDeadline))
+        #expect(try await vm.retryFailedAction() == false)
+        #expect(repository.updateCalls == 0 && notifications.sources.isEmpty)
+        #expect(vm.item == source && vm.isEditing && !vm.isPerformingAction)
+    }
+
+    @Test("Persistence failure retains decision draft; retry saves it")
+    func renewalDecisionPersistenceFailure() async throws {
+        let source = try item()
+        let repository = DetailsActionRepository(source)
+        repository.rejectMutation = true
+        let vm = model(source, repository: repository)
+        vm.startEditing()
+        let chosen = try CivilDate(year: 2026, month: 12, day: 9)
+        vm.setEditRenewalDecisionDeadline(chosen)
+        vm.editRenewalDecisionReminderEnabled = true
+        await #expect(throws: DetailsActionRepository.Failure.self) { try await vm.saveChanges() }
+        #expect(repository.stored == source && vm.item == source && vm.isEditing)
+        #expect(vm.editRenewalDecisionDeadline == chosen && vm.editRenewalDecisionReminderEnabled)
+        repository.rejectMutation = false
+        #expect(try await vm.retryFailedAction())
+        #expect(repository.stored?.renewalDecisionDeadline == chosen)
+        #expect(repository.stored?.renewalDecisionReminderEnabled == true)
+    }
+
+    @Test("Reminder-only retry after a saved decision never repeats the item update")
+    func renewalDecisionSavedWarningRetry() async throws {
+        let source = try item()
+        let repository = DetailsActionRepository(source)
+        let notifications = DetailsActionNotifications()
+        notifications.outcome = .repositoryFetchFailed
+        let vm = model(source, repository: repository, coordinator: notifications)
+        vm.startEditing()
+        vm.setEditRenewalDecisionDeadline(try CivilDate(year: 2026, month: 12, day: 9))
+        vm.editRenewalDecisionReminderEnabled = true
+        #expect(try await vm.saveChanges())
+        let persisted = repository.stored
+        #expect(vm.reminderIssue == .reconciliation && !vm.isEditing)
+        #expect(await vm.retryReminders())
+        #expect(repository.stored == persisted && repository.updateCalls == 1)
+        notifications.outcome = DetailsActionNotifications.success
+        #expect(await vm.retryReminders())
+        #expect(vm.reminderIssue == nil && repository.stored == persisted && repository.updateCalls == 1)
+        #expect(notifications.sources == [.update, .other, .other])
+    }
+}

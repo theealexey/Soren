@@ -598,3 +598,53 @@ extension CivilDateNotificationRefreshTests {
         #expect(try repositories.recurringItems.fetch(id: item.id) == original)
     }
 }
+
+@MainActor
+struct RenewalDecisionEditCivilDateTests {
+    @Test("Decision explanation uses local 09:00 including DST day", arguments: [
+        "Europe/Stockholm", "America/Los_Angeles", "Pacific/Auckland"
+    ], [8, 9, 10])
+    func localReminderBoundary(zoneID: String, hour: Int) throws {
+        let zone = try #require(TimeZone(identifier: zoneID))
+        var calendar = BillingCivilDay.calendar
+        calendar.timeZone = zone
+        let day = try CivilDate(year: 2026, month: 3, day: 29)
+        let now = try #require(calendar.date(from: DateComponents(year: 2026, month: 3, day: 29, hour: hour)))
+        let container = try SorenModelContainer.inMemory()
+        let anchor = try BillingCivilDay.canonicalDate(for: day)
+        let item = RecurringItem(title: "Decision", amount: 100, startDate: anchor, nextChargeDate: anchor)
+        let vm = ItemDetailsViewModel(item: item, repositories: RepositoryContainer(context: container.mainContext),
+            exchangeRateProvider: StaticExchangeRateProvider(), now: { now }, timeZone: { zone })
+        vm.startEditing()
+        #expect(vm.renewalDecisionExplanation == nil)
+        vm.setEditRenewalDecisionDeadline(day)
+        let expected = hour >= 9
+            ? String(localized: "renewalControl.explanation.passed")
+            : String(localized: "renewalControl.explanation.personal")
+        #expect(vm.renewalDecisionExplanation == expected)
+        #expect(vm.editRenewalDecisionDeadline == day && !vm.editRenewalDecisionReminderEnabled)
+        let carrier = try BillingDatePresentation.pickerCarrier(for: day, in: zone)
+        #expect(try BillingDatePresentation.day(fromPickerCarrier: carrier, in: zone) == day)
+        #expect(vm.today == day)
+    }
+
+    @Test("Finite-end explanation precedes elapsed-time explanation without mutating the draft")
+    func explanationPrecedence() throws {
+        let day = try CivilDate(year: 2026, month: 3, day: 29)
+        let anchor = try BillingCivilDay.canonicalDate(for: day)
+        let container = try SorenModelContainer.inMemory()
+        let item = RecurringItem(title: "Decision", amount: 100, startDate: anchor, nextChargeDate: anchor)
+        let vm = ItemDetailsViewModel(item: item, repositories: RepositoryContainer(context: container.mainContext),
+            exchangeRateProvider: StaticExchangeRateProvider(), now: { anchor.addingTimeInterval(10 * 3600) }, timeZone: { .gmt })
+        vm.startEditing()
+        vm.editAutoRenew = false
+        vm.setEditEndDateManually(try CivilDate(year: 2026, month: 3, day: 28))
+        vm.setEditRenewalDecisionDeadline(day)
+        vm.editRenewalDecisionReminderEnabled = true
+        #expect(vm.renewalDecisionExplanation == String(localized: "renewalControl.explanation.beyondEndDate"))
+        #expect(vm.editRenewalDecisionDeadline == day && vm.editRenewalDecisionReminderEnabled)
+        vm.setEditEndDateManually(day)
+        #expect(vm.renewalDecisionExplanation == String(localized: "renewalControl.explanation.passed"))
+        #expect(vm.item == item)
+    }
+}

@@ -166,6 +166,8 @@ final class ItemDetailsViewModel {
 
     var editChargeReminder: ChargeReminderOption = .threeDaysBefore
     var editTrialReminder: TrialReminderOption = .never
+    var editRenewalDecisionDeadline: CivilDate?
+    var editRenewalDecisionReminderEnabled = false
 
     // MARK: - Dependencies
 
@@ -308,6 +310,8 @@ final class ItemDetailsViewModel {
         isEditNextChargeDateManuallySet = false
         editChargeReminder = item.chargeReminder
         editTrialReminder  = item.trialReminder
+        editRenewalDecisionDeadline = item.renewalDecisionDeadline
+        editRenewalDecisionReminderEnabled = item.renewalDecisionReminderEnabled
         isEditing = true
         refreshReportingCurrency()
     }
@@ -317,6 +321,11 @@ final class ItemDetailsViewModel {
         actionFailure = nil
         cancelCurrencyEstimate()
         isEditing = false
+    }
+
+    func setEditRenewalDecisionDeadline(_ day: CivilDate?) {
+        editRenewalDecisionDeadline = day
+        if day == nil { editRenewalDecisionReminderEnabled = false }
     }
 
     @discardableResult
@@ -423,6 +432,9 @@ final class ItemDetailsViewModel {
         if let validation = error as? UpdateRecurringItem.ValidationError {
             kind = .invalidInput
             message = ValidationErrorFormatter.localizedMessage(for: validation)
+        } else if let validation = error as? RecurringItem.RenewalDecisionValidationError {
+            kind = .invalidInput
+            message = ValidationErrorFormatter.localizedMessage(for: validation)
         } else if let repository = error as? RepositoryError, case .notFound = repository {
             kind = .missingRecord
             message = String(localized: "itemDetails.action.missing")
@@ -457,6 +469,8 @@ final class ItemDetailsViewModel {
         updated.endDate = try editAutoRenew ? nil : editEndDate.map { try BillingCivilDay.canonicalDate(for: $0) }
         updated.chargeReminder = editChargeReminder
         updated.trialReminder  = editTrialReminder
+        updated.renewalDecisionDeadline = editRenewalDecisionDeadline
+        updated.renewalDecisionReminderEnabled = editRenewalDecisionReminderEnabled
         updated.note = editNote
         updated.usageStatus = editUsageStatus
 
@@ -526,6 +540,39 @@ final class ItemDetailsViewModel {
     // MARK: - Computed
 
     var today: CivilDate? { try? BillingCivilDay.civilDate(containing: now(), in: timeZone()) }
+
+    var renewalDecisionExplanation: String? {
+        guard let deadline = editRenewalDecisionDeadline else { return nil }
+        if !editAutoRenew, let end = editEndDate, deadline > end {
+            return String(localized: "renewalControl.explanation.beyondEndDate")
+        }
+        do {
+            let zone = timeZone()
+            var calendar = BillingCivilDay.calendar
+            calendar.timeZone = zone
+            let carrier = try BillingDatePresentation.pickerCarrier(for: deadline, in: zone)
+            guard let fireDate = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: carrier) else {
+                return String(localized: "renewalControl.dateConversionError")
+            }
+            if fireDate <= now() {
+                return String(localized: "renewalControl.explanation.passed")
+            }
+            return String(localized: "renewalControl.explanation.personal")
+        } catch {
+            return String(localized: "renewalControl.dateConversionError")
+        }
+    }
+
+    var formattedRenewalDecisionDeadline: String {
+        guard let deadline = item.renewalDecisionDeadline else { return "" }
+        do {
+            return try BillingDatePresentation.string(
+                from: BillingCivilDay.canonicalDate(for: deadline), template: "dMMMyyyy"
+            )
+        } catch {
+            return String(localized: "renewalControl.dateConversionError")
+        }
+    }
     var isActiveTrial: Bool {
         guard let today else { return false }
         return (try? item.isActiveTrial(on: today)) ?? false
@@ -540,6 +587,7 @@ final class ItemDetailsViewModel {
     }
 
     var canSave: Bool {
+        guard !editRenewalDecisionReminderEnabled || editRenewalDecisionDeadline != nil else { return false }
         guard dateInputError == nil, let editNextChargeDate, editStartDate != nil else { return false }
         let trimmed = editTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 255 else { return false }

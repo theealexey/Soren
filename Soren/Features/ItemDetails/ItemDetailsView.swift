@@ -271,6 +271,22 @@ struct ItemDetailsView: View {
                             value: viewModel.item.trialReminder.displayName
                         )
                     }
+                    if viewModel.item.renewalDecisionDeadline != nil {
+                        Divider().padding(.leading, infoRowInset)
+                        infoRow(
+                            icon: "calendar.badge.clock",
+                            label: "renewalControl.details.deadline",
+                            value: viewModel.formattedRenewalDecisionDeadline
+                        )
+                        Divider().padding(.leading, infoRowInset)
+                        infoRow(
+                            icon: "bell",
+                            label: "renewalControl.details.reminder",
+                            value: viewModel.item.renewalDecisionReminderEnabled
+                                ? String(localized: "renewalControl.details.configured")
+                                : String(localized: "renewalControl.details.off")
+                        )
+                    }
                 }
             }
         }

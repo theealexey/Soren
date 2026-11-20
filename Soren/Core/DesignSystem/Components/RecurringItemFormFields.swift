@@ -26,6 +26,10 @@ struct RecurringItemFormFields: View {
     /// When `true`, a second picker for the trial-end reminder is shown.
     /// Pass `trialEndDate != nil` from the parent so the row is only visible for trial items.
     let showsTrialReminder: Bool
+    var renewalDecisionDeadline: Binding<CivilDate?>? = nil
+    var renewalDecisionReminderEnabled: Binding<Bool>? = nil
+    var renewalDecisionToday: CivilDate? = nil
+    var renewalDecisionExplanation: String? = nil
 
     var body: some View {
         essentialsSection
@@ -128,6 +132,21 @@ struct RecurringItemFormFields: View {
                     }
                 }
             }
+            if let deadline = renewalDecisionDeadline,
+               let reminderEnabled = renewalDecisionReminderEnabled {
+                RenewalDecisionDateRow(selection: deadline, reminderEnabled: reminderEnabled,
+                                       today: renewalDecisionToday)
+                Toggle(String(localized: "renewalControl.reminder"), isOn: Binding(
+                    get: { deadline.wrappedValue != nil && reminderEnabled.wrappedValue },
+                    set: { reminderEnabled.wrappedValue = deadline.wrappedValue != nil && $0 }
+                ))
+                    .disabled(deadline.wrappedValue == nil)
+                if let explanation = renewalDecisionExplanation {
+                    Text(explanation)
+                        .font(Typography.caption)
+                        .foregroundStyle(ColorTokens.textSecondary)
+                }
+            }
         }
     }
 
@@ -142,6 +161,142 @@ struct RecurringItemFormFields: View {
             )
             .lineLimit(3...6)
         }
+    }
+}
+
+// MARK: - Staged Renewal Control Date
+
+private struct RenewalDecisionPickerSeed: Identifiable {
+    let id = UUID()
+    let date: Date
+}
+
+private struct RenewalDecisionDateRow: View {
+    @Binding var selection: CivilDate?
+    @Binding var reminderEnabled: Bool
+    let today: CivilDate?
+    @Environment(\.timeZone) private var timeZone
+    @State private var pickerSeed: RenewalDecisionPickerSeed?
+    @State private var showsInputError = false
+
+    private var label: String { String(localized: "renewalControl.deadline") }
+
+    private var value: String {
+        guard let selection else { return String(localized: "renewalControl.empty") }
+        do {
+            return try BillingDatePresentation.string(
+                from: BillingCivilDay.canonicalDate(for: selection), template: "dMMMyyyy"
+            )
+        } catch { return String(localized: "renewalControl.dateConversionError") }
+    }
+
+    var body: some View {
+        Button {
+            do {
+                guard let day = selection ?? today else { throw BillingCivilDayError.arithmeticFailed }
+                pickerSeed = RenewalDecisionPickerSeed(
+                    date: try BillingDatePresentation.pickerCarrier(for: day, in: timeZone)
+                )
+            } catch { showsInputError = true }
+        } label: {
+            HStack {
+                Text(label).foregroundStyle(ColorTokens.textPrimary)
+                Spacer()
+                Text(value).foregroundStyle(ColorTokens.textSecondary)
+            }
+        }
+        .accessibilityLabel(label)
+        .accessibilityValue(value)
+        .sheet(item: $pickerSeed) { seed in
+            RenewalDecisionDateSheet(initialDate: seed.date, canClear: selection != nil,
+                                     timeZone: timeZone) { day in
+                if day == nil { reminderEnabled = false }
+                selection = day
+            }
+        }
+        .alert(String(localized: "renewalControl.dateConversionError"), isPresented: $showsInputError) {
+            Button(String(localized: "ОК"), role: .cancel) {}
+        }
+    }
+}
+
+private struct RenewalDecisionDateSheet: View {
+    let canClear: Bool
+    let timeZone: TimeZone
+    let commit: (CivilDate?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var temporaryDate: Date
+    @State private var isCleared = false
+    @State private var showsInputError = false
+
+    init(initialDate: Date, canClear: Bool, timeZone: TimeZone,
+         commit: @escaping (CivilDate?) -> Void) {
+        self.canClear = canClear
+        self.timeZone = timeZone
+        self.commit = commit
+        _temporaryDate = State(initialValue: initialDate)
+    }
+
+    private var pickerCalendar: Calendar {
+        var calendar = BillingCivilDay.calendar
+        calendar.timeZone = timeZone
+        calendar.locale = PresentationLocale.current
+        return calendar
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: Spacing.sm) {
+                    DatePicker(String(localized: "renewalControl.deadline"), selection: $temporaryDate,
+                               displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .environment(\.calendar, pickerCalendar)
+                        .environment(\.timeZone, timeZone)
+                        .onChange(of: temporaryDate) { _, _ in isCleared = false }
+                    if isCleared {
+                        Text(String(localized: "renewalControl.empty"))
+                            .font(Typography.caption)
+                            .foregroundStyle(ColorTokens.textSecondary)
+                    }
+                }
+                .padding(.horizontal, Spacing.md)
+            }
+            .safeAreaInset(edge: .bottom) {
+                if canClear {
+                    Button(String(localized: "renewalControl.clear")) { isCleared = true }
+                        .padding(Spacing.md)
+                }
+            }
+            .navigationTitle(
+                dynamicTypeSize.isAccessibilitySize
+                    ? String(localized: "renewalControl.picker.shortTitle")
+                    : String(localized: "renewalControl.picker.title")
+            )
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(String(localized: "Отмена"), role: .cancel) { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(String(localized: "Готово")) {
+                        do {
+                            let day = try isCleared ? nil : BillingDatePresentation.day(
+                                fromPickerCarrier: temporaryDate, in: timeZone
+                            )
+                            commit(day)
+                            dismiss()
+                        } catch { showsInputError = true }
+                    }
+                }
+            }
+            .alert(String(localized: "renewalControl.dateConversionError"), isPresented: $showsInputError) {
+                Button(String(localized: "ОК"), role: .cancel) {}
+            }
+        }
+        .presentationDetents(dynamicTypeSize.isAccessibilitySize ? [.large] : [.fraction(0.72), .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
@@ -164,7 +319,7 @@ private struct DatePickerRow: View {
                     .foregroundStyle(ColorTokens.textPrimary)
                 Spacer()
                 Text(formattedDay)
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(ColorTokens.textSecondary)
             }
         }
         .sheet(isPresented: $isPresented) {

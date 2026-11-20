@@ -25,7 +25,14 @@ struct ItemEditFormView: View {
                 usageStatus: $viewModel.editUsageStatus,
                 chargeReminder: $viewModel.editChargeReminder,
                 trialReminder: $viewModel.editTrialReminder,
-                showsTrialReminder: viewModel.item.trialEndDate != nil
+                showsTrialReminder: viewModel.item.trialEndDate != nil,
+                renewalDecisionDeadline: Binding(
+                    get: { viewModel.editRenewalDecisionDeadline },
+                    set: { viewModel.setEditRenewalDecisionDeadline($0) }
+                ),
+                renewalDecisionReminderEnabled: $viewModel.editRenewalDecisionReminderEnabled,
+                renewalDecisionToday: viewModel.today,
+                renewalDecisionExplanation: viewModel.renewalDecisionExplanation
             )
             .disabled(viewModel.isPerformingAction)
         }

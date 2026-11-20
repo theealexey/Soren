@@ -1,6 +1,96 @@
 {
   "sourceLanguage" : "ru",
   "strings" : {
+    "renewalControl.picker.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Decision date" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Дата решения" } }
+      }
+    },
+    "renewalControl.picker.shortTitle" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Date" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Дата" } }
+      }
+    },
+    "renewalControl.deadline" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Decide whether to cancel by" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Решить об отмене до" } }
+      }
+    },
+    "renewalControl.empty" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Not set" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не задано" } }
+      }
+    },
+    "renewalControl.reminder" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Remind me at 09:00" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Напомнить в 09:00" } }
+      }
+    },
+    "renewalControl.clear" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Remove date" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Убрать дату" } }
+      }
+    },
+    "renewalControl.explanation.personal" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "This is your personal decision date, not a provider deadline." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Это ваша дата решения, не срок, установленный сервисом." } }
+      }
+    },
+    "renewalControl.explanation.passed" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The reminder time has passed. No new notification will be scheduled." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Время напоминания уже прошло. Новое уведомление не будет запланировано." } }
+      }
+    },
+    "renewalControl.explanation.beyondEndDate" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "The date is after the subscription end date. No reminder will be scheduled." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Дата позже окончания подписки. Напоминание не будет запланировано." } }
+      }
+    },
+    "renewalControl.details.deadline" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Decide by" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Решение до" } }
+      }
+    },
+    "renewalControl.details.reminder" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Decision alert" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "О решении" } }
+      }
+    },
+    "renewalControl.details.configured" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Configured · 09:00" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Настроено · 09:00" } }
+      }
+    },
+    "renewalControl.details.off" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Off" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Выключено" } }
+      }
+    },
+    "renewalControl.dateConversionError" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Couldn’t select this date. Choose another date." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось выбрать дату. Выберите другую дату." } }
+      }
+    },
+    "renewalControl.validation.reminderRequiresDeadline" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Choose a cancellation decision date first." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Сначала укажите дату решения об отмене." } }
+      }
+    },
     "notification.renewalDecision.title" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Cancellation decision" } },

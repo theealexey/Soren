@@ -11,6 +11,13 @@ import Foundation
 /// and future translations are picked up automatically.
 enum ValidationErrorFormatter {
 
+    static func localizedMessage(for error: RecurringItem.RenewalDecisionValidationError) -> String {
+        switch error {
+        case .reminderRequiresDeadline:
+            String(localized: "renewalControl.validation.reminderRequiresDeadline")
+        }
+    }
+
     // MARK: - Save
 
     static func localizedMessage(for error: SaveRecurringItem.ValidationError) -> String {
