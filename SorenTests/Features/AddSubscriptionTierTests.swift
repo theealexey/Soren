@@ -69,7 +69,7 @@ struct AddSubscriptionSaveTests {
         func cleanUp() { defaults.removePersistentDomain(forName: suite) }
     }
 
-    private func fixture() throws -> Fixture {
+    private func fixture(withReconciliation: Bool = true) throws -> Fixture {
         let suite = "AddSubscriptionSaveTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let preferences = UserPreferencesRepository(defaults: defaults, initialDeviceRegionCode: "RU")
@@ -78,7 +78,10 @@ struct AddSubscriptionSaveTests {
         let today = try BillingCivilDay.canonicalDate(for: CivilDate(year: 2026, month: 10, day: 21))
         let vm = AddSubscriptionViewModel(
             catalog: InMemoryProviderCatalogRepository(),
-            saveRecurringItem: SaveRecurringItem(repository: repository, notificationCoordinator: reconciliation),
+            saveRecurringItem: SaveRecurringItem(
+                repository: repository,
+                notificationCoordinator: withReconciliation ? reconciliation : nil
+            ),
             preferences: preferences, currentDate: { today }, timeZone: { .gmt }
         )
         vm.title = "Submission"
@@ -86,6 +89,71 @@ struct AddSubscriptionSaveTests {
         vm.currencyCode = "RUB"
         return Fixture(suite: suite, defaults: defaults, repository: repository,
                        reconciliation: reconciliation, vm: vm)
+    }
+
+    @Test("Renewal draft defaults and configured values persist", arguments: [false, true])
+    func renewalDraftRoundTrip(configured: Bool) async throws {
+        let f = try fixture()
+        defer { f.cleanUp() }
+        #expect(f.vm.renewalDecisionDeadline == nil)
+        #expect(!f.vm.renewalDecisionReminderEnabled)
+        let deadline = try CivilDate(year: 2026, month: 11, day: 12)
+        if configured {
+            f.vm.renewalDecisionDeadline = deadline
+            #expect(!f.vm.renewalDecisionReminderEnabled)
+            f.vm.renewalDecisionReminderEnabled = true
+        }
+        #expect(try await f.vm.save())
+        let saved = try #require(f.repository.items.first)
+        #expect(saved.renewalDecisionDeadline == (configured ? deadline : nil))
+        #expect(saved.renewalDecisionReminderEnabled == configured)
+        #expect(f.vm.shouldDismissAfterSave)
+    }
+
+    @Test("Billing changes preserve renewal settings; clearing or starting a new form resets them")
+    func renewalDraftLifecycle() throws {
+        let f = try fixture()
+        defer { f.cleanUp() }
+        let first = try CivilDate(year: 2026, month: 11, day: 12)
+        let second = try CivilDate(year: 2026, month: 11, day: 13)
+        f.vm.renewalDecisionDeadline = first
+        f.vm.renewalDecisionReminderEnabled = true
+        f.vm.billingCycle = .annual
+        #expect(f.vm.renewalDecisionDeadline == first)
+        #expect(f.vm.renewalDecisionReminderEnabled)
+        f.vm.renewalDecisionDeadline = second
+        #expect(f.vm.renewalDecisionReminderEnabled)
+        f.vm.renewalDecisionDeadline = nil
+        #expect(!f.vm.renewalDecisionReminderEnabled)
+
+        f.vm.renewalDecisionDeadline = first
+        f.vm.renewalDecisionReminderEnabled = true
+        f.vm.selectProvider(ProviderTemplate(
+            id: "renewal-test", displayName: "Renewal Test", category: .other,
+            suggestedCycle: .monthly, suggestedCurrencyCode: "RUB", plans: []
+        ))
+        #expect(f.vm.renewalDecisionDeadline == nil)
+        #expect(!f.vm.renewalDecisionReminderEnabled)
+
+        f.vm.renewalDecisionDeadline = second
+        f.vm.renewalDecisionReminderEnabled = true
+        f.vm.startManualEntry()
+        #expect(f.vm.renewalDecisionDeadline == nil)
+        #expect(!f.vm.renewalDecisionReminderEnabled)
+    }
+
+    @Test("Reminder without a deadline is localized and does not write")
+    func reminderRequiresDeadline() async throws {
+        let f = try fixture()
+        defer { f.cleanUp() }
+        f.vm.renewalDecisionReminderEnabled = true
+        #expect(!f.vm.canSave)
+        let error = RecurringItem.RenewalDecisionValidationError.reminderRequiresDeadline
+        await #expect(throws: error) { try await f.vm.save() }
+        #expect(f.vm.saveErrorMessage == ValidationErrorFormatter.localizedMessage(for: error))
+        #expect(!f.vm.isSaved)
+        #expect(f.repository.saveCalls == 0)
+        #expect(f.reconciliation.calls == 0)
     }
 
     @Test("Suspended save admits one identity and one reconciliation; saved submission stays closed")
@@ -155,6 +223,9 @@ struct AddSubscriptionSaveTests {
         let f = try fixture()
         defer { f.cleanUp() }
         f.repository.rejectsSave = true
+        let deadline = try CivilDate(year: 2026, month: 11, day: 12)
+        f.vm.renewalDecisionDeadline = deadline
+        f.vm.renewalDecisionReminderEnabled = true
         await #expect(throws: PersistenceFailure.rejected) { try await f.vm.save() }
         #expect(f.vm.saveError is PersistenceFailure)
         #expect(f.vm.isSaving == false)
@@ -162,6 +233,9 @@ struct AddSubscriptionSaveTests {
         #expect(f.vm.canSave)
         #expect(f.vm.title == "Submission")
         #expect(f.vm.amountText == "124")
+        #expect(f.vm.renewalDecisionDeadline == deadline)
+        #expect(f.vm.renewalDecisionReminderEnabled)
+        #expect(!f.vm.shouldDismissAfterSave)
         #expect(f.repository.items.isEmpty)
         #expect(f.reconciliation.calls == 0)
         f.repository.rejectsSave = false
@@ -172,20 +246,66 @@ struct AddSubscriptionSaveTests {
         #expect(f.reconciliation.calls == 1)
     }
 
-    @Test("Nonfatal notification failure remains a saved submission")
-    func notificationFailureDoesNotReinsert() async throws {
+    private enum WarningCase: CaseIterable {
+        case denied, capacity, missingPending, planning, repositoryFetch
+
+        var outcome: NotificationRefreshOutcome {
+            if self == .repositoryFetch { return .repositoryFetchFailed }
+            return .reconciled(NotificationReconciliationReport(
+                desiredCount: 1, removedPendingCount: 0, removedDeliveredCount: 0, addedCount: 0,
+                authorizationStatus: self == .denied ? .denied : .authorized,
+                addFailures: [],
+                planningFailures: self == .planning ? [.recurrenceDidNotAdvance(itemID: UUID())] : [],
+                capacityOmittedIdentifiers: self == .capacity ? ["charge"] : [],
+                missingPendingIdentifiers: self == .missingPending ? ["decision"] : []
+            ))
+        }
+    }
+
+    @Test("A saved notification warning gates dismissal until acknowledgment", arguments: WarningCase.allCases)
+    private func notificationFailureDoesNotReinsert(_ warning: WarningCase) async throws {
         let f = try fixture()
         defer { f.cleanUp() }
-        f.reconciliation.outcome = .repositoryFetchFailed
+        f.reconciliation.outcome = warning.outcome
+        #expect(!f.vm.shouldDismissAfterSave)
         #expect(try await f.vm.save())
         #expect(f.vm.isSaved)
         #expect(f.vm.isSaving == false)
         #expect(f.vm.canSave == false)
         #expect(f.vm.saveError == nil)
+        #expect(f.vm.hasNotificationWarning)
+        #expect(!f.vm.shouldDismissAfterSave)
+        #expect(try await f.vm.save() == false)
+
+        f.vm.acknowledgeNotificationWarning()
+        #expect(!f.vm.hasNotificationWarning)
+        #expect(f.vm.shouldDismissAfterSave)
+        f.vm.acknowledgeNotificationWarning()
+        #expect(f.vm.shouldDismissAfterSave)
         #expect(try await f.vm.save() == false)
         #expect(f.repository.items.count == 1)
         #expect(f.repository.saveCalls == 1)
         #expect(f.reconciliation.calls == 1)
+    }
+
+    @Test("Delivered-only suppression, superseded and absent outcomes allow dismissal",
+          arguments: [
+              NotificationRefreshOutcome.reconciled(NotificationReconciliationReport(
+                  desiredCount: 1, removedPendingCount: 0, removedDeliveredCount: 0, addedCount: 0,
+                  authorizationStatus: .denied, addFailures: [], planningFailures: [],
+                  deliveredDecisionSuppressedIdentifiers: ["decision"]
+              )),
+              .superseded,
+              nil
+          ] as [NotificationRefreshOutcome?])
+    func noNotificationWarning(_ outcome: NotificationRefreshOutcome?) async throws {
+        let f = try fixture(withReconciliation: outcome != nil)
+        defer { f.cleanUp() }
+        if let outcome { f.reconciliation.outcome = outcome }
+        #expect(try await f.vm.save())
+        #expect(!f.vm.hasNotificationWarning)
+        #expect(f.vm.shouldDismissAfterSave)
+        #expect(f.repository.saveCalls == 1)
     }
 
     @Test("Identical fields in independent Add lifetimes remain legitimate")

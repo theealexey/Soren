@@ -148,12 +148,50 @@ final class AddSubscriptionViewModel {
     /// Always `.never` in the Add flow — no trialEndDate field exists here yet,
     /// so the trial reminder picker is permanently hidden (showsTrialReminder: false).
     var trialReminder: TrialReminderOption = .never
+    var renewalDecisionDeadline: CivilDate? = nil {
+        didSet {
+            if renewalDecisionDeadline == nil { renewalDecisionReminderEnabled = false }
+        }
+    }
+    var renewalDecisionReminderEnabled = false
+
+    var today: CivilDate? {
+        try? BillingCivilDay.civilDate(containing: currentDate(), in: timeZone())
+    }
+
+    var renewalDecisionExplanation: String? {
+        guard let deadline = renewalDecisionDeadline else { return nil }
+        if !autoRenew, let endDate, deadline > endDate {
+            return String(localized: "renewalControl.explanation.beyondEndDate")
+        }
+        do {
+            let zone = timeZone()
+            var calendar = BillingCivilDay.calendar
+            calendar.timeZone = zone
+            let carrier = try BillingDatePresentation.pickerCarrier(for: deadline, in: zone)
+            guard let fireDate = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: carrier) else {
+                return String(localized: "renewalControl.dateConversionError")
+            }
+            return fireDate <= currentDate()
+                ? String(localized: "renewalControl.explanation.passed")
+                : String(localized: "renewalControl.explanation.personal")
+        } catch {
+            return String(localized: "renewalControl.dateConversionError")
+        }
+    }
 
     // MARK: - Save State
 
     private(set) var saveError: Error?
     private(set) var isSaving = false
     private(set) var isSaved = false
+    private(set) var hasNotificationWarning = false
+
+    var shouldDismissAfterSave: Bool { isSaved && !hasNotificationWarning }
+
+    func acknowledgeNotificationWarning() {
+        hasNotificationWarning = false
+    }
 
     /// Localized message for the most recent save failure, mapped through
     /// ValidationErrorFormatter.  Returns nil for non-validation errors —
@@ -162,6 +200,9 @@ final class AddSubscriptionViewModel {
         guard let error = saveError else { return nil }
         if let ve = error as? SaveRecurringItem.ValidationError {
             return ValidationErrorFormatter.localizedMessage(for: ve)
+        }
+        if let validation = error as? RecurringItem.RenewalDecisionValidationError {
+            return ValidationErrorFormatter.localizedMessage(for: validation)
         }
         return nil
     }
@@ -268,6 +309,7 @@ final class AddSubscriptionViewModel {
     }
 
     func selectProvider(_ provider: ProviderTemplate) {
+        renewalDecisionDeadline = nil
         selectedProvider = provider
         selectedTier = nil
         pricingState = .noTierSelected
@@ -308,6 +350,7 @@ final class AddSubscriptionViewModel {
     }
 
     func startManualEntry() {
+        renewalDecisionDeadline = nil
         selectedProvider = nil
         selectedTier = nil
         pricingState = .noTierSelected
@@ -576,6 +619,7 @@ final class AddSubscriptionViewModel {
 
     var canSave: Bool {
         guard !isSaving, !isSaved else { return false }
+        guard !renewalDecisionReminderEnabled || renewalDecisionDeadline != nil else { return false }
         guard dateInputError == nil, let nextChargeDate, startDate != nil else { return false }
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 255 else { return false }
@@ -621,6 +665,8 @@ final class AddSubscriptionViewModel {
                 nextChargeDate: try BillingCivilDay.canonicalDate(for: nextChargeDate),
                 autoRenew: autoRenew,
                 endDate: try autoRenew ? nil : endDate.map { try BillingCivilDay.canonicalDate(for: $0) },
+                renewalDecisionDeadline: renewalDecisionDeadline,
+                renewalDecisionReminderEnabled: renewalDecisionReminderEnabled,
                 chargeReminder: chargeReminder,
                 trialReminder: trialReminder,
                 status: .active,
@@ -628,7 +674,15 @@ final class AddSubscriptionViewModel {
                 note: note
             )
 
-            _ = try await saveRecurringItem.execute(item)
+            let result = try await saveRecurringItem.execute(item)
+            switch result.notificationOutcome {
+            case .reconciled(let report):
+                hasNotificationWarning = report.hasSchedulingIssues
+            case .repositoryFetchFailed:
+                hasNotificationWarning = true
+            case .superseded, nil:
+                break
+            }
             isSaved = true
             return true
         } catch {

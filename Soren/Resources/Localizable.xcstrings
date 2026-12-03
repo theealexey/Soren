@@ -1,6 +1,18 @@
 {
   "sourceLanguage" : "ru",
   "strings" : {
+    "addSubscription.notificationWarning.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Subscription saved" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Подписка сохранена" } }
+      }
+    },
+    "addSubscription.notificationWarning.body" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Notifications need attention. Your subscription data has been saved." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Состояние уведомлений требует внимания. Данные подписки сохранены." } }
+      }
+    },
     "renewalControl.picker.title" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Decision date" } },

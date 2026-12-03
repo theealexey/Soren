@@ -47,8 +47,9 @@ struct ProviderPickerView: View {
         .task {
             await viewModel.loadProviders()
         }
-        .onChange(of: viewModel.isSaved) { _, saved in
-            if saved { dismiss() }
+        .interactiveDismissDisabled(viewModel.isSaving || viewModel.isSaved)
+        .onChange(of: viewModel.shouldDismissAfterSave) { _, shouldDismiss in
+            if shouldDismiss { dismiss() }
         }
     }
 

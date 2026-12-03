@@ -6,8 +6,8 @@ import SwiftUI
 /// Fields are pre-filled when a provider was selected in the picker.
 struct SubscriptionFormView: View {
     @Bindable var viewModel: AddSubscriptionViewModel
-    @Environment(\.dismiss) private var dismiss
     @State private var showSaveError = false
+    @State private var showNotificationWarning = false
     @State private var isSubmitting = false
 
     var body: some View {
@@ -34,19 +34,25 @@ struct SubscriptionFormView: View {
                 usageStatus: $viewModel.usageStatus,
                 chargeReminder: $viewModel.chargeReminder,
                 trialReminder: $viewModel.trialReminder,
-                showsTrialReminder: false
+                showsTrialReminder: false,
+                renewalDecisionDeadline: $viewModel.renewalDecisionDeadline,
+                renewalDecisionReminderEnabled: $viewModel.renewalDecisionReminderEnabled,
+                renewalDecisionToday: viewModel.today,
+                renewalDecisionExplanation: viewModel.renewalDecisionExplanation
             )
         }
+        .disabled(isSubmitting || viewModel.isSaved)
         .scrollContentBackground(.hidden)
         .background(ColorTokens.background)
         .navigationTitle(viewModel.selectedProvider != nil
             ? String(localized: "Новая подписка")
             : String(localized: "Добавить вручную"))
         .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden(isSubmitting || viewModel.isSaved)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button(String(localized: "Сохранить")) {
-                    saveAndDismiss()
+                    submit()
                 }
                 .fontWeight(.semibold)
                 .disabled(isSubmitting || !viewModel.canSave)
@@ -56,6 +62,13 @@ struct SubscriptionFormView: View {
             Button(String(localized: "ОК"), role: .cancel) {}
         } message: {
             Text(viewModel.saveErrorMessage ?? "")
+        }
+        .alert(String(localized: "addSubscription.notificationWarning.title"), isPresented: $showNotificationWarning) {
+            Button(String(localized: "ОК")) {
+                viewModel.acknowledgeNotificationWarning()
+            }
+        } message: {
+            Text(String(localized: "addSubscription.notificationWarning.body"))
         }
         .onAppear {
             viewModel.refreshPreferences()
@@ -170,7 +183,7 @@ struct SubscriptionFormView: View {
 
     // MARK: - Save
 
-    private func saveAndDismiss() {
+    private func submit() {
         guard !isSubmitting, viewModel.canSave else { return }
         isSubmitting = true
         Task { @MainActor in
@@ -178,7 +191,7 @@ struct SubscriptionFormView: View {
             do {
                 if try await viewModel.save() {
                     HapticEngine.success()
-                    dismiss()
+                    showNotificationWarning = viewModel.hasNotificationWarning
                 }
             } catch {
                 HapticEngine.error()
