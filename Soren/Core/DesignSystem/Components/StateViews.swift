@@ -43,11 +43,11 @@ struct EmptyStateView: View {
             VStack(spacing: Spacing.xxs) {
                 Text(title)
                     .font(Typography.headline)
-                    .foregroundStyle(ColorTokens.textPrimary)
+                    .foregroundStyle(ColorTokens.componentPrimary)
 
                 Text(subtitle)
                     .font(Typography.body)
-                    .foregroundStyle(ColorTokens.textSecondary)
+                    .foregroundStyle(ColorTokens.componentSecondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -55,10 +55,10 @@ struct EmptyStateView: View {
                 Button(action: action) {
                     Text(actionTitle)
                         .font(Typography.bodyMedium)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ColorTokens.onFilledControl)
                         .padding(.horizontal, Spacing.xl)
                         .padding(.vertical, Spacing.sm)
-                        .background(ColorTokens.accent, in: Capsule())
+                        .background(ColorTokens.filledControl, in: Capsule())
                 }
             }
         }
@@ -84,7 +84,7 @@ struct LoadingStateView: View {
 
             Text(message)
                 .font(Typography.caption)
-                .foregroundStyle(ColorTokens.textTertiary)
+                .foregroundStyle(ColorTokens.componentSupporting)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -117,11 +117,11 @@ struct ErrorStateView: View {
             VStack(spacing: Spacing.xxs) {
                 Text(title)
                     .font(Typography.headline)
-                    .foregroundStyle(ColorTokens.textPrimary)
+                    .foregroundStyle(ColorTokens.componentPrimary)
 
                 Text(message)
                     .font(Typography.body)
-                    .foregroundStyle(ColorTokens.textSecondary)
+                    .foregroundStyle(ColorTokens.componentSecondary)
                     .multilineTextAlignment(.center)
             }
 
@@ -129,10 +129,10 @@ struct ErrorStateView: View {
                 Button(action: retryAction) {
                     Text("Повторить")
                         .font(Typography.bodyMedium)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(ColorTokens.onFilledControl)
                         .padding(.horizontal, Spacing.xl)
                         .padding(.vertical, Spacing.sm)
-                        .background(ColorTokens.accent, in: Capsule())
+                        .background(ColorTokens.filledControl, in: Capsule())
                 }
             }
         }

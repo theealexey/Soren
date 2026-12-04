@@ -46,8 +46,20 @@ struct RecurringItemFormFields: View {
             TextField(String(localized: "Название"), text: $title)
 
             HStack {
-                TextField(String(localized: "Сумма"), text: $amountText)
-                    .keyboardType(.decimalPad)
+                Text("Сумма")
+                    .foregroundStyle(ColorTokens.componentSecondary)
+                    .accessibilityHidden(true)
+
+                TextField(
+                    "Сумма",
+                    text: $amountText,
+                    prompt: Text(0, format: .number.precision(.fractionLength(2)))
+                        .foregroundStyle(ColorTokens.componentSupporting)
+                )
+                .accessibilityIdentifier("Сумма")
+                .multilineTextAlignment(.trailing)
+                .foregroundStyle(ColorTokens.componentPrimary)
+                .keyboardType(.decimalPad)
 
                 Picker("", selection: $currencyCode) {
                     ForEach(SupportedCurrency.codes, id: \.self) { code in
@@ -55,6 +67,7 @@ struct RecurringItemFormFields: View {
                     }
                 }
                 .labelsHidden()
+                .tint(ColorTokens.componentSecondary)
                 .fixedSize()
             }
 

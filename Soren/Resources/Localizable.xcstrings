@@ -241,16 +241,22 @@
         "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось определить" } }
       }
     },
+    "itemDetails.trialReminder.short" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Trial reminder" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "О пробном" } }
+      }
+    },
     "itemDetails.nextScheduledCharge.label" : {
       "localizations" : {
-        "en" : { "stringUnit" : { "state" : "translated", "value" : "Next scheduled charge" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Следующее по расписанию" } }
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Next date" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Следующая дата" } }
       }
     },
     "itemDetails.nextScheduledCharge.notScheduled" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Not scheduled" } },
-        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не запланировано" } }
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не назначена" } }
       }
     },
     "itemDetails.nextScheduledCharge.unavailable" : {

@@ -34,6 +34,22 @@ enum ColorTokens {
     static let error   = Color("Colors/Error")
     static let info    = Color("Colors/Info")
 
+    // MARK: Component Roles
+
+    static let componentCanvas     = Color("Colors/ComponentCanvas")
+    static let componentSurface    = Color("Colors/ComponentSurface")
+    static let componentPrimary    = Color("Colors/ComponentPrimary")
+    static let componentSecondary  = Color("Colors/ComponentSecondary")
+    static let componentSupporting = Color("Colors/ComponentSupporting")
+
+    static let filledControl   = Color("Colors/FilledControl")
+    static let onFilledControl = Color("Colors/OnFilledControl")
+    static let tierOutline     = Color("Colors/TierOutline")
+
+    static let warningForeground = Color("Colors/WarningForeground")
+    static let successForeground = Color("Colors/SuccessForeground")
+    static let infoForeground    = Color("Colors/InfoForeground")
+
     // MARK: Chart Palette
 
     static let chartPalette: [Color] = [

@@ -80,8 +80,13 @@ final class AddSubscriptionLifetimeTests: XCTestCase {
         manual.tap()
         XCTAssertTrue(title.waitForExistence(timeout: 5))
         XCTAssertEqual(title.value as? String, "Название")
-        XCTAssertEqual(amount.value as? String, "Сумма")
+        XCTAssertTrue(amount.waitForExistence(timeout: 5))
+        XCTAssertEqual(amount.placeholderValue, "0,00")
+        XCTAssertEqual(amount.value as? String, amount.placeholderValue)
         XCTAssertFalse(app.buttons["Сохранить"].isEnabled)
+        amount.tap()
+        amount.typeText("456")
+        XCTAssertEqual(amount.value as? String, "456")
 
         // Leave no saved subscription or unsaved presentation behind.
         navigationBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))

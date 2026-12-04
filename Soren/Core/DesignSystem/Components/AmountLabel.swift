@@ -38,6 +38,7 @@ struct AmountLabel: View {
     let size: Size
     let cycle: CycleLabel?
     let tint: Color?
+    let cycleTint: Color?
     let normalized: Bool
 
     init(
@@ -46,13 +47,15 @@ struct AmountLabel: View {
         size: Size = .medium,
         cycle: CycleLabel? = nil,
         tint: Color? = nil,
-        normalized: Bool = false
+        normalized: Bool = false,
+        cycleTint: Color? = nil
     ) {
         self.amount = amount
         self.currencyCode = currencyCode
         self.size = size
         self.cycle = cycle
         self.tint = tint
+        self.cycleTint = cycleTint
         self.normalized = normalized
     }
 
@@ -69,7 +72,7 @@ struct AmountLabel: View {
             if let cycle {
                 Text(cycle.label)
                     .font(size.cycleFont)
-                    .foregroundStyle(ColorTokens.textTertiary)
+                    .foregroundStyle(cycleTint ?? ColorTokens.textTertiary)
                     .accessibilityHidden(true)
             }
         }

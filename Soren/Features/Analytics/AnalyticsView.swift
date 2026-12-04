@@ -225,10 +225,10 @@ struct AnalyticsView: View {
                 VStack(alignment: .leading, spacing: Spacing.xxxs) {
                     Text(String(localized: "Частично"))
                         .font(.footnote)
-                        .foregroundStyle(ColorTokens.warning)
+                        .foregroundStyle(ColorTokens.warningForeground)
                     Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
                         .font(.footnote)
-                        .foregroundStyle(ColorTokens.warning)
+                        .foregroundStyle(ColorTokens.warningForeground)
                     staleRateLabel(metadata)
                 }
 
@@ -253,7 +253,7 @@ struct AnalyticsView: View {
         if let metadata, case .stale = metadata.freshness {
             Text(String(localized: "По сохранённому курсу"))
                 .font(.footnote)
-                .foregroundStyle(ColorTokens.warning)
+                .foregroundStyle(ColorTokens.warningForeground)
         }
     }
 
@@ -273,11 +273,11 @@ struct AnalyticsView: View {
             Text(verbatim: label)
                 .font(.caption)
         }
-        .foregroundStyle(isWarning ? ColorTokens.warning : ColorTokens.textSecondary)
+        .foregroundStyle(isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary)
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xxs)
         .background(
-            (isWarning ? ColorTokens.warning : ColorTokens.textSecondary).opacity(0.1),
+            (isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary).opacity(0.1),
             in: Capsule()
         )
         .accessibilityElement(children: .combine)
@@ -298,11 +298,11 @@ struct AnalyticsView: View {
             Text(verbatim: text)
                 .font(.system(.caption, weight: .medium))
         }
-        .foregroundStyle(isWarning ? ColorTokens.warning : ColorTokens.textSecondary)
+        .foregroundStyle(isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary)
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xxs)
         .background(
-            (isWarning ? ColorTokens.warning : ColorTokens.textSecondary).opacity(0.1),
+            (isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary).opacity(0.1),
             in: Capsule()
         )
         .accessibilityElement(children: .combine)
@@ -523,10 +523,10 @@ struct AnalyticsView: View {
                             )
                         )
                         .font(Typography.captionMedium)
-                        .foregroundStyle(ColorTokens.warning)
+                        .foregroundStyle(ColorTokens.warningForeground)
                         .padding(.horizontal, Spacing.sm)
                         .padding(.vertical, Spacing.xxxs)
-                        .background(ColorTokens.warning.opacity(0.1), in: Capsule())
+                        .background(ColorTokens.warningForeground.opacity(0.1), in: Capsule())
                     }
                 }
                 VStack(spacing: 0) {

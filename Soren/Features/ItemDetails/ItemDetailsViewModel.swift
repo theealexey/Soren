@@ -622,6 +622,6 @@ final class ItemDetailsViewModel {
     }
 
     var formattedStartDate: String {
-        (try? BillingDatePresentation.string(from: item.startDate, template: "dMMMMyyyy")) ?? ""
+        (try? BillingDatePresentation.string(from: item.startDate, template: "dMMMyyyy")) ?? ""
     }
 }

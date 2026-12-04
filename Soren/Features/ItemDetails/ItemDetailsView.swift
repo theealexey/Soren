@@ -40,7 +40,7 @@ struct ItemDetailsView: View {
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.md)
         }
-        .background(ColorTokens.background)
+        .background(ColorTokens.componentCanvas)
         .navigationTitle(viewModel.item.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -123,15 +123,16 @@ struct ItemDetailsView: View {
         }
     }
 
-    private var statusColor: Color {
+    private var statusColors: (text: Color, tint: Color) {
+        let tint: Color
         switch viewModel.item.status {
-        case .active:               ColorTokens.success
-        case .dueSoon, .dueToday:   ColorTokens.warning
-        case .overdue, .failed:     ColorTokens.error
-        case .trial:                ColorTokens.info
-        case .paused:               ColorTokens.textTertiary
-        case .cancelled, .archived: ColorTokens.textTertiary
+        case .active: tint = ColorTokens.successForeground
+        case .dueSoon, .dueToday: tint = ColorTokens.warningForeground
+        case .overdue, .failed: return (ColorTokens.componentSecondary, ColorTokens.error)
+        case .trial: tint = ColorTokens.infoForeground
+        case .paused, .cancelled, .archived: tint = ColorTokens.componentSecondary
         }
+        return (tint, tint)
     }
 
     private var statusIcon: String {
@@ -162,13 +163,15 @@ struct ItemDetailsView: View {
 
             Text(viewModel.item.title)
                 .font(Typography.title)
-                .foregroundStyle(ColorTokens.textPrimary)
+                .foregroundStyle(ColorTokens.componentPrimary)
 
             AmountLabel(
                 viewModel.item.amount,
                 currency: viewModel.item.currencyCode,
                 size: .hero,
-                cycle: cycleLabel
+                cycle: cycleLabel,
+                tint: ColorTokens.componentPrimary,
+                cycleTint: ColorTokens.componentSupporting
             )
         }
         .frame(maxWidth: .infinity)
@@ -177,18 +180,28 @@ struct ItemDetailsView: View {
 
     // MARK: - Status Badge
 
+    static func statusTintOpacity(for status: ItemStatus) -> Double {
+        switch status {
+        case .overdue, .failed: 0.03
+        default: 0.12
+        }
+    }
+
     private var statusBadge: some View {
-        HStack(spacing: Spacing.xxs) {
+        let colors = statusColors
+        let tintOpacity = Self.statusTintOpacity(for: viewModel.item.status)
+        return HStack(spacing: Spacing.xxs) {
             Image(systemName: statusIcon)
                 .font(Typography.captionMedium)
+                .foregroundStyle(colors.tint)
 
             Text(viewModel.item.status.displayName)
                 .font(Typography.captionMedium)
+                .foregroundStyle(colors.text)
         }
-        .foregroundStyle(statusColor)
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xxs)
-        .background(statusColor.opacity(0.12), in: Capsule())
+        .background(colors.tint.opacity(tintOpacity), in: Capsule())
         .frame(maxWidth: .infinity)
     }
 
@@ -267,7 +280,7 @@ struct ItemDetailsView: View {
 
                         infoRow(
                             icon: "bell.badge",
-                            label: "Напоминание о пробном",
+                            label: "itemDetails.trialReminder.short",
                             value: viewModel.item.trialReminder.displayName
                         )
                     }
@@ -374,7 +387,7 @@ struct ItemDetailsView: View {
                         ? String(localized: "Возобновить")
                         : String(localized: "Приостановить"),
                     icon: intent == .resume ? "play.fill" : "pause.fill",
-                    color: ColorTokens.warning
+                    color: ColorTokens.warningForeground
                 ) {
                     run(intent)
                 }
@@ -384,7 +397,7 @@ struct ItemDetailsView: View {
                 actionButton(
                     title: String(localized: "Архивировать"),
                     icon: "archivebox",
-                    color: ColorTokens.textSecondary
+                    color: ColorTokens.componentSecondary
                 ) {
                     run(.archive)
                 }
@@ -393,7 +406,8 @@ struct ItemDetailsView: View {
             actionButton(
                 title: String(localized: "Удалить"),
                 icon: "trash",
-                color: ColorTokens.error
+                color: ColorTokens.componentSecondary,
+                isDestructive: true
             ) {
                 viewModel.showDeleteConfirmation = true
             }
@@ -411,15 +425,26 @@ struct ItemDetailsView: View {
                 .foregroundStyle(ColorTokens.accent)
                 .frame(width: 24, alignment: .center)
 
-            Text(label)
-                .font(Typography.body)
-                .foregroundStyle(ColorTokens.textSecondary)
-
-            Spacer()
-
-            Text(value)
-                .font(Typography.bodyMedium)
-                .foregroundStyle(ColorTokens.textPrimary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: Spacing.sm) {
+                    Text(label)
+                        .fixedSize()
+                    Spacer(minLength: Spacing.sm)
+                    Text(value)
+                        .fixedSize()
+                        .font(Typography.bodyMedium)
+                        .foregroundStyle(ColorTokens.componentPrimary)
+                }
+                VStack(alignment: .leading, spacing: Spacing.xxxs) {
+                    Text(label)
+                    Text(value)
+                        .font(Typography.bodyMedium)
+                        .foregroundStyle(ColorTokens.componentPrimary)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .font(Typography.body)
+            .foregroundStyle(ColorTokens.componentSecondary)
         }
         .padding(.vertical, Spacing.xs)
     }
@@ -430,14 +455,16 @@ struct ItemDetailsView: View {
         title: String,
         icon: String,
         color: Color,
+        isDestructive: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             HStack(spacing: Spacing.sm) {
                 Image(systemName: icon)
                     .font(Typography.bodyMedium)
-                    .foregroundStyle(color)
+                    .foregroundStyle(isDestructive ? ColorTokens.error : color)
                     .frame(width: 24)
+                    .background(isDestructive ? ColorTokens.componentCanvas : .clear, in: Circle())
 
                 Text(title)
                     .font(Typography.bodyMedium)
@@ -451,7 +478,7 @@ struct ItemDetailsView: View {
             }
             .padding(.horizontal, Spacing.md)
             .padding(.vertical, Spacing.sm)
-            .background(ColorTokens.surface, in: RoundedRectangle(cornerRadius: CornerRadius.medium))
+            .background(ColorTokens.componentSurface, in: RoundedRectangle(cornerRadius: CornerRadius.medium))
         }
         .buttonStyle(.plain)
     }

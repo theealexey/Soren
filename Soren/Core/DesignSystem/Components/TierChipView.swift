@@ -23,9 +23,20 @@ struct TierChipView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
-            Text(localized(tier.name))
-                .font(Typography.captionMedium)
-                .foregroundStyle(isSelected ? .white : ColorTokens.textPrimary)
+            HStack(spacing: Spacing.xxs) {
+                Text(localized(tier.name))
+                    .font(Typography.captionMedium)
+                    .foregroundStyle(primaryForeground)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "checkmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(ColorTokens.onFilledControl)
+                    .frame(width: Spacing.sm)
+                    .opacity(isSelected ? 1 : 0)
+                    .accessibilityHidden(true)
+                    .allowsHitTesting(false)
+            }
 
             switch pricingPresentation {
             case .verified(let money, let billingCycle):
@@ -34,32 +45,33 @@ struct TierChipView: View {
                     currency: money.currencyCode,
                     size: .small,
                     cycle: cycleLabel(for: billingCycle),
-                    tint: isSelected ? .white : nil
+                    tint: primaryForeground,
+                    cycleTint: supportingForeground
                 )
 
             case .requiresReview:
                 Text(String(localized: "Проверьте цену"))
                     .font(Typography.caption)
                     .italic()
-                    .foregroundStyle(isSelected ? .white.opacity(0.65) : ColorTokens.textTertiary)
+                    .foregroundStyle(supportingForeground)
 
             case .manualEntry:
                 Text(String(localized: "Введите цену"))
                     .font(Typography.caption)
                     .italic()
-                    .foregroundStyle(isSelected ? .white.opacity(0.65) : ColorTokens.textTertiary)
+                    .foregroundStyle(supportingForeground)
 
             case .userModified:
                 Text(String(localized: "Цена вручную"))
                     .font(Typography.caption)
                     .italic()
-                    .foregroundStyle(isSelected ? .white.opacity(0.65) : ColorTokens.textTertiary)
+                    .foregroundStyle(supportingForeground)
             }
 
             if let features = tier.features {
                 Text(localized(features))
                     .font(Typography.footnote)
-                    .foregroundStyle(isSelected ? .white.opacity(0.7) : ColorTokens.textTertiary)
+                    .foregroundStyle(supportingForeground)
                     .lineLimit(2)
             }
         }
@@ -67,13 +79,13 @@ struct TierChipView: View {
         .padding(.vertical, Spacing.xs)
         .frame(minWidth: 100, alignment: .leading)
         .background(
-            isSelected ? AnyShapeStyle(ColorTokens.accent) : AnyShapeStyle(ColorTokens.surfaceElevated),
+            isSelected ? ColorTokens.filledControl : ColorTokens.surfaceElevated,
             in: RoundedRectangle(cornerRadius: CornerRadius.medium)
         )
         .overlay(
             RoundedRectangle(cornerRadius: CornerRadius.medium)
                 .strokeBorder(
-                    isSelected ? .clear : ColorTokens.accent.opacity(0.3),
+                    isSelected ? .clear : ColorTokens.tierOutline,
                     lineWidth: 1
                 )
         )
@@ -81,6 +93,14 @@ struct TierChipView: View {
         .animation(MotionTokens.snappy, value: isSelected)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var primaryForeground: Color {
+        isSelected ? ColorTokens.onFilledControl : ColorTokens.componentPrimary
+    }
+
+    private var supportingForeground: Color {
+        isSelected ? ColorTokens.onFilledControl : ColorTokens.componentSupporting
     }
 
     private func cycleLabel(for billingCycle: BillingCycle) -> AmountLabel.CycleLabel {

@@ -1,5 +1,6 @@
 import Testing
 import SwiftUI
+import UIKit
 @testable import Soren
 
 @Suite("AmountLabel — Currency Formatting")
@@ -129,5 +130,109 @@ struct AmountLabelTests {
         let monthly = StatBlock(title: "В месяц", amount: 4299,   currency: "RUB")
         let yearly  = StatBlock(title: "В год",   amount: 51_588, currency: "RUB")
         #expect(monthly.amountSize == yearly.amountSize)
+    }
+}
+
+@Suite("Semantic component palette")
+@MainActor
+struct SemanticComponentPaletteTests {
+    @Test("Only error and overdue badges use the reduced tint opacity")
+    func statusTintOpacity() {
+        for status in ItemStatus.allCases {
+            let expected = status == .overdue || status == .failed ? 0.03 : 0.12
+            #expect(ItemDetailsView.statusTintOpacity(for: status) == expected, "\(status)")
+        }
+    }
+
+    @Test("Filled controls, tiers and monetary text meet WCAG contrast",
+          arguments: [false, true])
+    func controlsAndAmounts(dark: Bool) throws {
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let pairs: [(String, Color, Color, Double)] = [
+            ("Filled text and checkmark", ColorTokens.onFilledControl, ColorTokens.filledControl, 4.5),
+            ("Selected fill on surface", ColorTokens.filledControl, ColorTokens.componentSurface, 3),
+            ("Unselected border against its fill", ColorTokens.tierOutline, ColorTokens.surfaceElevated, 3),
+            ("Unselected border against the row", ColorTokens.tierOutline, ColorTokens.componentSurface, 3),
+            ("Unselected title or amount", ColorTokens.componentPrimary, ColorTokens.surfaceElevated, 4.5),
+            ("Unselected supporting text", ColorTokens.componentSupporting, ColorTokens.surfaceElevated, 4.5),
+            ("Details billing period", ColorTokens.componentSupporting, ColorTokens.componentCanvas, 4.5),
+            ("Details information label", ColorTokens.componentSecondary, ColorTokens.surface, 4.5),
+            ("Pause action", ColorTokens.warningForeground, ColorTokens.componentSurface, 4.5),
+            ("Delete label", ColorTokens.componentSecondary, ColorTokens.componentSurface, 4.5),
+            ("Delete glyph on its backing", ColorTokens.error, ColorTokens.componentCanvas, 3)
+        ]
+        for (name, foreground, background, minimum) in pairs {
+            let ratio = try contrast(rgb(foreground, style), rgb(background, style))
+            #expect(ratio >= minimum, "\(name), dark: \(dark), ratio: \(ratio)")
+        }
+    }
+
+    @Test("Status capsules and Analytics warnings meet composited contrast",
+          arguments: [false, true])
+    func statusAndWarningContrast(dark: Bool) throws {
+        let style: UIUserInterfaceStyle = dark ? .dark : .light
+        let canvas = try rgb(ColorTokens.componentCanvas, style)
+        let analyticsSurface = try rgb(SoftClubColor.surface, style)
+
+        let statusTokens: [(ItemStatus, Color)] = [
+            (.active, ColorTokens.successForeground),
+            (.dueSoon, ColorTokens.warningForeground),
+            (.trial, ColorTokens.infoForeground),
+            (.paused, ColorTokens.componentSecondary)
+        ]
+        for (status, token) in statusTokens {
+            let foreground = try rgb(token, style)
+            let alpha = ItemDetailsView.statusTintOpacity(for: status)
+            let ratio = contrast(foreground, blend(foreground, over: canvas, alpha: alpha))
+            #expect(ratio >= 4.5, "Status capsule, dark: \(dark), ratio: \(ratio)")
+        }
+
+        let red = try rgb(ColorTokens.error, style)
+        let secondary = try rgb(ColorTokens.componentSecondary, style)
+        for status in [ItemStatus.overdue, .failed] {
+            let alpha = ItemDetailsView.statusTintOpacity(for: status)
+            let errorFill = blend(red, over: canvas, alpha: alpha)
+            #expect(contrast(secondary, errorFill) >= 4.5, "\(status), encoded sRGB")
+            #expect(contrast(red, errorFill) >= 3, "\(status), encoded sRGB")
+
+            let linearFill = luminance(red) * alpha + luminance(canvas) * (1 - alpha)
+            #expect(contrast(luminance(secondary), linearFill) >= 4.5, "\(status), linear light")
+            #expect(contrast(luminance(red), linearFill) >= 3, "\(status), linear light")
+        }
+
+        let warning = try rgb(ColorTokens.warningForeground, style)
+        #expect(contrast(warning, analyticsSurface) >= 4.5)
+        #expect(contrast(warning, blend(warning, over: analyticsSurface, alpha: 0.10)) >= 4.5)
+    }
+
+    private func rgb(_ color: Color, _ style: UIUserInterfaceStyle) throws -> [Double] {
+        let traits = UITraitCollection(userInterfaceStyle: style)
+        let resolved = UIColor(color).resolvedColor(with: traits)
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        var alpha: CGFloat = 0
+        try #require(resolved.getRed(&red, green: &green, blue: &blue, alpha: &alpha))
+        try #require(alpha == 1)
+        return [Double(red), Double(green), Double(blue)]
+    }
+
+    private func blend(_ foreground: [Double], over background: [Double], alpha: Double) -> [Double] {
+        zip(foreground, background).map { $0 * alpha + $1 * (1 - alpha) }
+    }
+
+    private func contrast(_ foreground: [Double], _ background: [Double]) -> Double {
+        contrast(luminance(foreground), luminance(background))
+    }
+
+    private func contrast(_ first: Double, _ second: Double) -> Double {
+        return (max(first, second) + 0.05) / (min(first, second) + 0.05)
+    }
+
+    private func luminance(_ color: [Double]) -> Double {
+        let linear = color.map { value in
+            value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
+        }
+        return zip(linear, [0.2126, 0.7152, 0.0722]).reduce(0) { $0 + $1.0 * $1.1 }
     }
 }
