@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UIKit
 @testable import Soren
 
 @MainActor
@@ -59,10 +60,123 @@ struct CalendarPresentationTests {
             day: CalendarDay(date: try date(), isCurrentMonth: true, isToday: false),
             isSelected: true, occurrences: all
         )
-        #expect(presentation.visibleMarks.count == min(count, 2))
-        #expect(presentation.overflowCount == max(0, count - 2))
+        #expect(presentation.markerOptions.first == .marks(min(count, 2), remainder: max(0, count - 2)))
         #expect(presentation.occurrences == all)
         #expect(presentation.scheduledChargeCount == count)
+    }
+
+    @Test func markerCandidatesKeepExactRemaindersBeforeCompactLowerBounds() {
+        #expect(CalendarMarkerOption.preferredOptions(count: 0).isEmpty)
+        #expect(CalendarMarkerOption.preferredOptions(count: 1) == [.marks(1, remainder: 0), .exactTotal(1), .activity])
+        #expect(CalendarMarkerOption.preferredOptions(count: 12) == [
+            .marks(2, remainder: 10), .marks(1, remainder: 11), .exactTotal(12), .over(9), .activity,
+        ])
+        #expect(CalendarMarkerOption.preferredOptions(count: 1002) == [
+            .marks(2, remainder: 1000), .marks(1, remainder: 1001), .exactTotal(1002),
+            .over(999), .over(99), .over(9), .activity,
+        ])
+        #expect(CalendarMarkerOption.marks(1, remainder: 101).counter == "+101")
+        #expect(CalendarMarkerOption.exactTotal(1002).counter == "1002")
+        #expect(CalendarMarkerOption.over(999).counter == "999+")
+        #expect(!CalendarMarkerOption.preferredOptions(count: 999).contains(.over(999)))
+    }
+
+    #if DEBUG
+    @Test func calendarFixtureRequiresSeparateOptInForExtremeCounts() throws {
+        let visual = try #require(DebugHomeScenario.requested(in: ["--calendar-layout-scenario"]))
+        let stress = try #require(DebugHomeScenario.requested(in: ["--calendar-stress-scenario"]))
+        #expect(visual == .calendarLayout)
+        #expect(stress == .calendarStress)
+        #expect(DebugHomeScenario.requested(in: ["--calendar-start"]) == nil)
+        let visualCounts = Dictionary(grouping: visual.items, by: \.nextChargeDate).values.map(\.count)
+        let stressCounts = Dictionary(grouping: stress.items, by: \.nextChargeDate).values.map(\.count)
+        #expect(visualCounts.sorted() == [1, 1, 1, 2, 2])
+        #expect(stressCounts.sorted() == [1, 2, 3, 5, 12, 102, 1002])
+    }
+    #endif
+
+    @Test(arguments: [320.0, 375.0, 402.0])
+    func sevenColumnsRespectIndependentTapWidths(_ width: CGFloat) {
+        let inset = CalendarPresentation.gridInset(availableWidth: width)
+        #expect((width - 2 * inset) / 7 >= 44)
+        #expect(inset <= 20)
+        if width == 320 { #expect(inset == 6) }
+    }
+
+    @Test func pillUsesEqualSlotsUntilTheLongestLabelNeedsMoreSpace() throws {
+        let minimums: [CGFloat] = [55, 79, 53, 54]
+        #expect(FloatingPillLayout.widths(for: minimums, available: 344) == [86, 86, 86, 86])
+        let compact = try #require(FloatingPillLayout.widths(for: minimums, available: 286))
+        #expect(compact.reduce(0, +) == 286)
+        #expect(zip(compact, minimums).allSatisfy { $0.0 >= $0.1 })
+        #expect(compact[1] > compact[0])
+        // The layout receives the screen width after the 8 pt outer and 6 pt inner insets.
+        #expect(FloatingPillLayout.contentWidth(available: 292, minimumWidth: 247) == 292)
+        #expect(FloatingPillLayout.contentWidth(available: 347, minimumWidth: 247) == 323)
+        #expect(FloatingPillLayout.contentWidth(available: 374, minimumWidth: 247) == 350)
+    }
+
+    @Test func pillReclaimsOptionalInsetsBeforeRejectingAnInsufficientBudget() {
+        let minimums: [CGFloat] = [65, 110, 75, 71]
+        let gap = 3 * Spacing.xxxs
+        let natural = minimums.reduce(0, +) + gap
+        let width = FloatingPillLayout.contentWidth(available: 347, minimumWidth: natural)
+        #expect(width == natural)
+        #expect(FloatingPillLayout.widths(for: minimums, available: width - gap) == minimums)
+        let insufficient = FloatingPillLayout.contentWidth(available: 326, minimumWidth: natural)
+        #expect(insufficient == 326)
+        #expect(FloatingPillLayout.widths(for: minimums, available: insufficient - gap) == nil)
+    }
+
+    @Test(arguments: [
+        ["Обзор", "Подписки", "Календарь", "Аналитика"],
+        ["Overview", "Subscriptions", "Calendar", "Analytics"],
+    ], [320.0, 375.0, 402.0])
+    func fourNativePillLabelsFitWithIndependentTargets(_ labels: [String], _ screenWidth: CGFloat) throws {
+        let font = UIFont.systemFont(ofSize: 11, weight: .medium)
+        let minimums = labels.map { max(44, CalendarTextFit.width(of: $0, font: font) + 2 * Spacing.xxxs) }
+        let gaps = 3 * Spacing.xxxs
+        let natural = minimums.reduce(0, +) + gaps
+        let outerBudget = screenWidth - 2 * Spacing.xs - 12
+        let width = FloatingPillLayout.contentWidth(available: outerBudget, minimumWidth: natural)
+        let widths = try #require(FloatingPillLayout.widths(for: minimums, available: width - gaps))
+        #expect(widths.count == 4)
+        #expect(widths.reduce(0, +) + gaps <= width + 0.001)
+        #expect(zip(widths, minimums).allSatisfy { $0.0 >= $0.1 })
+    }
+
+    @Test(arguments: [
+        UIContentSizeCategory.extraSmall, .small, .medium, .large, .extraLarge,
+        .extraExtraLarge, .extraExtraExtraLarge, .accessibilityMedium, .accessibilityLarge,
+        .accessibilityExtraLarge, .accessibilityExtraExtraLarge, .accessibilityExtraExtraExtraLarge,
+    ], ["ru_RU", "en_US"])
+    func gridAndStressAmountFitEveryTextCategory(_ category: UIContentSizeCategory, _ identifier: String) throws {
+        let locale = Locale(identifier: identifier)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.locale = locale
+        let traits = UITraitCollection(preferredContentSizeCategory: category)
+        let column: CGFloat = 44
+
+        for (labels, metrics, standard, weight) in [
+            (CalendarTextFit.dayLabels(locale: locale), UIFontMetrics(forTextStyle: .caption1), 15.0, UIFont.Weight.semibold),
+            (calendar.veryShortStandaloneWeekdaySymbols, UIFontMetrics(forTextStyle: .caption2), 11.0, UIFont.Weight.medium),
+        ] {
+            let requested = metrics.scaledValue(for: standard, compatibleWith: traits)
+            let size = category.isAccessibilityCategory
+                ? CalendarTextFit.gridSize(requested: requested, labels: labels, weight: weight, column: column)
+                : requested
+            let font = UIFont.systemFont(ofSize: size, weight: weight)
+            #expect(labels.allSatisfy { CalendarTextFit.width(of: $0, font: font) <= column - 4 })
+        }
+
+        let amount = identifier == "ru_RU" ? "123\u{00a0}456\u{00a0}789\u{00a0}₽" : "RUB\u{00a0}123,456,789"
+        let requestedSize = UIFontMetrics(forTextStyle: .headline).scaledValue(for: 16, compatibleWith: traits)
+        let width: CGFloat = 375 - 2 * Spacing.lg - 28
+        let size = try #require(CalendarTextFit.amountSize(for: amount, requested: requestedSize, standard: 16, width: width))
+        #expect(size >= min(16, requestedSize))
+        #expect(size <= requestedSize)
+        #expect(CalendarTextFit.width(of: amount, font: .monospacedDigitSystemFont(ofSize: size, weight: .semibold)) <= width)
+        #expect(CalendarTextFit.amountSize(for: amount, requested: requestedSize, standard: 16, width: 1) == nil)
     }
 
     @Test(arguments: [true, false])
@@ -82,8 +196,7 @@ struct CalendarPresentationTests {
             isSelected: false, occurrences: [try event()]
         )
         #expect(presentation.isInteractive == false)
-        #expect(presentation.visibleMarks.isEmpty)
-        #expect(presentation.overflowCount == 0)
+        #expect(presentation.markerOptions.isEmpty)
     }
 
     @Test func trialAndChargeHaveSeparateAccessibleCountsAndMoney() throws {

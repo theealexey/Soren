@@ -8,10 +8,10 @@ struct CalendarDayPresentation {
 
     var isInteractive: Bool { day.isCurrentMonth }
     var isToday: Bool { day.isCurrentMonth && day.isToday }
-    var visibleMarks: [CalendarScheduleOccurrence] {
-        day.isCurrentMonth ? Array(occurrences.prefix(2)) : []
+    var markerOptions: [CalendarMarkerOption] {
+        guard isInteractive else { return [] }
+        return CalendarMarkerOption.preferredOptions(count: occurrences.count)
     }
-    var overflowCount: Int { day.isCurrentMonth ? max(0, occurrences.count - 2) : 0 }
     var scheduledChargeCount: Int { occurrences.filter { $0.money != nil }.count }
     var trialEndCount: Int { occurrences.count - scheduledChargeCount }
 
@@ -28,7 +28,39 @@ struct CalendarDayPresentation {
     }
 }
 
+enum CalendarMarkerOption: Hashable {
+    case marks(Int, remainder: Int)
+    case exactTotal(Int)
+    case over(Int)
+    case activity
+
+    var markCount: Int {
+        if case let .marks(count, _) = self { return count }
+        return 0
+    }
+
+    var counter: String? {
+        switch self {
+        case .marks(_, 0), .activity: nil
+        case let .marks(_, remainder): "+" + remainder.formatted(.number.grouping(.never))
+        case let .exactTotal(count): count.formatted(.number.grouping(.never))
+        case let .over(threshold): threshold.formatted(.number.grouping(.never)) + "+"
+        }
+    }
+
+    static func preferredOptions(count: Int) -> [Self] {
+        guard count > 0 else { return [] }
+        let marks = (1...min(2, count)).reversed().map { Self.marks($0, remainder: count - $0) }
+        let compact = [999, 99, 9].filter { $0 < count }.map(Self.over)
+        return marks + [.exactTotal(count)] + compact + [.activity]
+    }
+}
+
 enum CalendarPresentation {
+    static func gridInset(availableWidth: CGFloat) -> CGFloat {
+        min(Spacing.lg, max(0, floor((availableWidth - 7 * 44) / 2)))
+    }
+
     static func selectedDayTitle(day: CalendarDay, calendar: Calendar) -> String {
         if day.isToday { return String(localized: "Сегодня") }
         let formatter = PresentationLocale.dateFormatter(template: "d MMMM", calendar: calendar)

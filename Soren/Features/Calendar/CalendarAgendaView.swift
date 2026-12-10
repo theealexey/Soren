@@ -1,15 +1,18 @@
 import SwiftUI
+import UIKit
 
 struct CalendarAgendaView: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let occurrences: [CalendarScheduleOccurrence]
+    let availableWidth: CGFloat
     let openItem: (RecurringItem) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            ForEach(Array(occurrences.enumerated()), id: \.offset) { index, occurrence in
+        LazyVStack(spacing: 0) {
+            ForEach(occurrences.indices, id: \.self) { index in
+                let occurrence = occurrences[index]
                 Button { openItem(occurrence.item) } label: {
-                    CalendarAgendaRow(occurrence: occurrence)
+                    CalendarAgendaRow(occurrence: occurrence, amountWidth: availableWidth - 2 * 14)
                 }
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
@@ -37,20 +40,35 @@ private struct CalendarAgendaRow: View {
     @ScaledMetric(relativeTo: .subheadline) private var metadataSize = 13.0
     @ScaledMetric(relativeTo: .headline) private var amountSize = 16.0
     let occurrence: CalendarScheduleOccurrence
+    let amountWidth: CGFloat
 
     var body: some View {
-        HStack(alignment: dynamicTypeSize.isAccessibilitySize ? .top : .center, spacing: 12) {
-            icon
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) {
-                    labels
-                    amount
+        ViewThatFits(in: .horizontal) {
+            if !dynamicTypeSize.isAccessibilitySize {
+                HStack(spacing: Spacing.sm) {
+                    icon
+                    labels.fixedSize()
+                    Spacer(minLength: 0)
+                    amount(size: amountSize)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } else {
-                labels.frame(maxWidth: .infinity, alignment: .leading)
-                amount.fixedSize()
             }
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if dynamicTypeSize.isAccessibilitySize {
+                    icon
+                    labels
+                } else {
+                    HStack(alignment: .top, spacing: Spacing.sm) {
+                        icon
+                        labels
+                    }
+                }
+                if let amountText {
+                    let size = CalendarTextFit.amountSize(for: amountText, requested: amountSize,
+                                                          standard: 16, width: amountWidth)
+                    amount(size: size ?? 16).frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
@@ -76,7 +94,7 @@ private struct CalendarAgendaRow: View {
             Text(occurrence.item.title)
                 .font(.system(size: titleSize, weight: .semibold))
                 .foregroundStyle(SoftClubColor.textPrimary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 1)
+                .fixedSize(horizontal: false, vertical: true)
             Text(CalendarPresentation.metadata(for: occurrence))
                 .font(.system(size: metadataSize, weight: .regular))
                 .foregroundStyle(SoftClubColor.textSecondary)
@@ -84,13 +102,35 @@ private struct CalendarAgendaRow: View {
         }
     }
 
-    @ViewBuilder private var amount: some View {
-        if let money = occurrence.money {
-            Text(AmountLabel(money.amount, currency: money.currencyCode).formattedAmount)
-                .font(.system(size: amountSize, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(SoftClubColor.textPrimary)
+    private var amountText: String? {
+        occurrence.money.map { AmountLabel($0.amount, currency: $0.currencyCode).formattedAmount }
+    }
+
+    @ViewBuilder private func amount(size: CGFloat) -> some View {
+        if let amountText {
+            CalendarAmountText(value: amountText, size: size)
         }
+    }
+}
+
+extension CalendarTextFit {
+    static func amountSize(for text: String, requested: CGFloat, standard: CGFloat, width: CGFloat) -> CGFloat? {
+        largestSize(requested: requested, minimum: min(requested, standard), width: width) { size in
+            Self.width(of: text, font: .monospacedDigitSystemFont(ofSize: size, weight: .semibold))
+        }
+    }
+}
+
+private struct CalendarAmountText: View {
+    let value: String
+    let size: CGFloat
+
+    var body: some View {
+        Text(verbatim: value)
+            .font(.system(size: size, weight: .semibold))
+            .monospacedDigit()
+            .foregroundStyle(SoftClubColor.textPrimary)
+            .fixedSize()
     }
 }
 
@@ -99,21 +139,22 @@ struct CalendarMonthSummary: View {
     @ScaledMetric(relativeTo: .headline) private var amountSize = 17.0
     let aggregation: RecurringSpendAggregationResult?
     let hasEvents: Bool
+    let availableWidth: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(String(localized: "Итого за месяц"))
-                    .font(.system(size: labelSize, weight: .medium))
-                    .foregroundStyle(SoftClubColor.textSecondary)
-                Spacer(minLength: 12)
-                if let total = aggregation?.total {
-                    Text(AmountLabel(total.amount, currency: total.currencyCode).formattedAmount)
-                        .font(.system(size: amountSize, weight: .semibold))
-                        .monospacedDigit()
-                        .foregroundStyle(SoftClubColor.textPrimary)
-                } else {
-                    Text("—").foregroundStyle(SoftClubColor.textSecondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline) {
+                    title.fixedSize()
+                    Spacer(minLength: 12)
+                    total(size: amountSize)
+                }
+                VStack(alignment: .leading, spacing: Spacing.xxxs) {
+                    title.fixedSize(horizontal: false, vertical: true)
+                    let size = amountText.flatMap {
+                        CalendarTextFit.amountSize(for: $0, requested: amountSize, standard: 17, width: availableWidth)
+                    }
+                    total(size: size ?? 17).frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             if let aggregation { explanation(aggregation) }
@@ -124,6 +165,24 @@ struct CalendarMonthSummary: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var title: some View {
+        Text(String(localized: "Итого за месяц"))
+            .font(.system(size: labelSize, weight: .medium))
+            .foregroundStyle(SoftClubColor.textSecondary)
+    }
+
+    private var amountText: String? {
+        aggregation?.total.map { AmountLabel($0.amount, currency: $0.currencyCode).formattedAmount }
+    }
+
+    @ViewBuilder private func total(size: CGFloat) -> some View {
+        if let amountText {
+            CalendarAmountText(value: amountText, size: size)
+        } else {
+            Text("—").foregroundStyle(SoftClubColor.textSecondary)
+        }
     }
 
     @ViewBuilder private func explanation(_ aggregation: RecurringSpendAggregationResult) -> some View {

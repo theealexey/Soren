@@ -22,6 +22,9 @@ final class AppState {
     private var sceneIsActive = false
     private let now: () -> Date
     private let runtimeTimeZone: () -> TimeZone
+    #if DEBUG
+    private var usesDebugScenario = false
+    #endif
     private(set) var temporalError: Error?
     private(set) var temporalFingerprint: TemporalFingerprint?
 
@@ -60,6 +63,9 @@ final class AppState {
     /// Changes are persisted to UserDefaults immediately (no debounce needed).
     var appearanceMode: AppearanceMode = .system {
         didSet {
+            #if DEBUG
+            if usesDebugScenario { return }
+            #endif
             UserDefaults.standard.set(appearanceMode.rawValue, forKey: "soren.appearanceMode")
         }
     }
@@ -69,6 +75,7 @@ final class AppState {
         interpretationTimeZone: TimeZone = .current,
         now: @escaping () -> Date = { .now },
         runtimeTimeZone: @escaping () -> TimeZone = { .current },
+        launchArguments: [String] = ProcessInfo.processInfo.arguments,
         bootstrap: @escaping (ModelContainer, TimeZone) throws -> Void = {
             try LegacyBillingDateProvenanceBootstrap().execute(container: $0, interpretationTimeZone: $1)
         },
@@ -90,22 +97,33 @@ final class AppState {
         }
 
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--subscriptions-light") {
+        let scenario = DebugHomeScenario.requested(in: launchArguments)
+        usesDebugScenario = scenario != nil
+        if launchArguments.contains("--subscriptions-light") {
             appearanceMode = .light
-        } else if ProcessInfo.processInfo.arguments.contains("--subscriptions-dark") {
+        } else if launchArguments.contains("--subscriptions-dark") {
             appearanceMode = .dark
         }
 
-        if let scenario = DebugHomeScenario.requested(in: ProcessInfo.processInfo.arguments) {
+        if let scenario {
             do {
+                let suiteName = "com.alexey.soren.debug.\(scenario.rawValue)"
+                guard let defaults = UserDefaults(suiteName: suiteName) else {
+                    throw CocoaError(.fileReadUnknown)
+                }
                 let container = try SorenModelContainer.inMemory()
                 modelContainer = container
-                let appContainer = AppContainer(modelContext: container.mainContext)
-                try appContainer.repositories.recurringItems.saveAll(scenario.items)
-                var preferences = appContainer.preferences.load()
+                let repositories = RepositoryContainer(context: container.mainContext)
+                let preferenceRepository = UserPreferencesRepository(defaults: defaults)
+                var preferences = preferenceRepository.load()
                 preferences.defaultCurrencyCode = "RUB"
-                appContainer.preferences.save(preferences)
-                let repositories = appContainer.repositories
+                preferenceRepository.save(preferences)
+                let appContainer = AppContainer(
+                    repositories: repositories,
+                    preferences: preferenceRepository,
+                    exchangeRateProvider: OpenExchangeRateProvider()
+                )
+                try repositories.recurringItems.saveAll(scenario.items)
                 try validate(repositories)
                 self.appContainer = appContainer
                 preparationState = .ready

@@ -1,6 +1,32 @@
 import Testing
 import Foundation
+import SwiftData
 @testable import Soren
+
+#if DEBUG
+@MainActor
+struct DebugScenarioPreferencesTests {
+    @Test(arguments: ["--calendar-layout-scenario", "--calendar-stress-scenario"])
+    func startupKeepsTheAppPreferenceDomainUnchanged(_ flag: String) throws {
+        let domain = try #require(Bundle.main.bundleIdentifier)
+        let standard = UserDefaults.standard
+        let before = NSDictionary(dictionary: standard.persistentDomain(forName: domain) ?? [:])
+        let state = AppState(openStore: {
+            Issue.record("A DEBUG fixture must not open the normal store")
+            throw CocoaError(.fileReadUnknown)
+        }, launchArguments: [flag, "--subscriptions-dark"])
+        let app = try #require(state.appContainer)
+        let store = try #require(state.modelContainer)
+        #expect(state.preparationState == .ready)
+        let isInMemory = store.configurations.allSatisfy { $0.isStoredInMemoryOnly }
+        #expect(isInMemory)
+        #expect(app.preferences.load().defaultCurrencyCode == "RUB")
+        #expect(try !app.repositories.recurringItems.fetchAll().isEmpty)
+        state.appearanceMode = before["soren.appearanceMode"] as? String == "light" ? .dark : .light
+        #expect(before.isEqual(to: standard.persistentDomain(forName: domain) ?? [:]))
+    }
+}
+#endif
 
 // MARK: - SettingsViewModel — reporting currency persistence
 

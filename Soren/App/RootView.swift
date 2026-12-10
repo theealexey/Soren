@@ -7,14 +7,18 @@ import SwiftUI
 struct RootView: View {
     @Environment(AppContainer.self) private var container
     @Environment(AppState.self) private var appState
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @State private var selectedTab: AppTab = Self.initialTab
     @State private var visitedTabs: Set<AppTab> = [Self.initialTab]
     @State private var activeSheet: ActiveSheet?
 
     private static var initialTab: AppTab {
         #if DEBUG
-        if ProcessInfo.processInfo.arguments.contains("--subscriptions-scenario") {
+        let arguments = ProcessInfo.processInfo.arguments
+        if arguments.contains("--calendar-stress-scenario")
+            || (arguments.contains("--calendar-layout-scenario") && arguments.contains("--calendar-start")) {
+            return .calendar
+        }
+        if arguments.contains("--subscriptions-scenario") {
             return .subscriptions
         }
         #endif
@@ -58,8 +62,8 @@ struct RootView: View {
             .clipped()
 
             SorenFloatingPill(selectedTab: tabBinding)
-                .padding(.horizontal, 20)
-                .padding(.top, dynamicTypeSize.isAccessibilitySize ? 20 : 4)
+                .padding(.horizontal, Spacing.xs)
+                .padding(.top, Spacing.xxs)
                 .padding(.bottom, 7)
                 .frame(maxWidth: floatingPillMaxWidth)
                 .frame(maxWidth: .infinity, alignment: .center)
@@ -205,41 +209,32 @@ private struct SorenContextBar<Trailing: View>: View {
 private struct SorenFloatingPill: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.colorScheme) private var colorScheme
 
     @Binding var selectedTab: AppTab
 
+    private var forceOpaque: Bool { reduceTransparency || colorSchemeContrast == .increased }
+    private let shape = RoundedRectangle(cornerRadius: 33)
+
     var body: some View {
-        Group {
-            if reduceTransparency || colorSchemeContrast == .increased {
-                tabItems
-                    .padding(6)
-                    .background(SoftClubColor.glassControlSurface, in: Capsule())
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(SoftClubColor.subtleBorder, lineWidth: 0.8)
-                    }
-            } else if #available(iOS 26, *) {
-                GlassEffectContainer(spacing: 6) {
-                    tabItems
-                        .padding(6)
-                        .glassEffect(.regular, in: .capsule)
-                }
-            } else {
-                tabItems
-                    .padding(6)
-                    .background(.thinMaterial, in: Capsule())
+        if forceOpaque {
+            tabItems.background(SoftClubColor.glassControlSurface, in: shape)
+        } else if #available(iOS 26, *) {
+            GlassEffectContainer(spacing: 6) {
+                tabItems.glassEffect(.regular, in: shape)
             }
+        } else {
+            tabItems.background(.thinMaterial, in: shape)
         }
-        .frame(height: dynamicTypeSize.isAccessibilitySize ? 56 : 66)
     }
 
     private var tabItems: some View {
-        HStack(spacing: 2) {
+        FloatingPillLayout {
             ForEach(AppTab.allCases) { tab in
                 tabButton(tab)
             }
         }
+        .padding(6)
     }
 
     private func tabButton(_ tab: AppTab) -> some View {
@@ -249,55 +244,103 @@ private struct SorenFloatingPill: View {
             withAnimation(MotionTokens.snappy) { selectedTab = tab }
             HapticEngine.selection()
         } label: {
-            VStack(spacing: dynamicTypeSize.isAccessibilitySize ? 0 : 3) {
+            VStack(spacing: 3) {
                 Image(systemName: isActive ? tab.activeIcon : tab.icon)
                     .font(.system(size: 17, weight: isActive ? .semibold : .regular))
                     .frame(height: 19)
-
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Text(verbatim: tab.title)
-                        .font(.system(size: 9.5, weight: isActive ? .medium : .regular))
-                        .lineLimit(1)
-                }
+                    .accessibilityHidden(true)
+                Text(verbatim: tab.title)
+                    .font(.system(size: 11, weight: .medium))
+                    .fixedSize()
             }
-            .foregroundStyle(isActive ? SoftClubColor.textPrimary : SoftClubColor.textTertiary)
-            .frame(maxWidth: .infinity, minHeight: 44)
-            .contentShape(.capsule)
+            .foregroundStyle(isActive ? SoftClubColor.textPrimary : ColorTokens.componentSecondary)
+            .padding(.horizontal, Spacing.xxxs)
+            .padding(.vertical, Spacing.xxs)
+            .frame(maxWidth: .infinity, minHeight: 54)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .modifier(SelectedNavigationGlass(
-            isSelected: isActive,
-            forceOpaque: reduceTransparency || colorSchemeContrast == .increased
-        ))
+        .modifier(SelectedNavigationGlass(isSelected: isActive, forceOpaque: forceOpaque, colorScheme: colorScheme))
         .accessibilityLabel(tab.title)
         .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityShowsLargeContentViewer {
+            Label { Text(verbatim: tab.title) } icon: {
+                Image(systemName: isActive ? tab.activeIcon : tab.icon)
+            }
+        }
+    }
+}
+
+/// Keeps four stable targets and gives long labels their intrinsic width when needed.
+struct FloatingPillLayout: Layout {
+    static func widths(for minimums: [CGFloat], available: CGFloat) -> [CGFloat]? {
+        guard let largest = minimums.max() else { return [] }
+        let minimumWidth = minimums.reduce(0, +)
+        guard available >= minimumWidth else { return nil }
+        let equal = available / CGFloat(minimums.count)
+        if equal >= largest { return minimums.map { _ in equal } }
+        let extra = (available - minimumWidth) / CGFloat(minimums.count)
+        return minimums.map { $0 + extra }
+    }
+
+    static func contentWidth(available: CGFloat, minimumWidth: CGFloat) -> CGFloat {
+        // The parent has already reserved the fixed outer margins and pill padding.
+        // Spend only the surplus on the remaining portion of the preferred margins.
+        let additionalInsets = min(2 * (Spacing.lg - Spacing.xs), max(0, available - max(300, minimumWidth)))
+        return available - additionalInsets
+    }
+
+    private func minimumWidths(_ subviews: Subviews) -> [CGFloat] {
+        subviews.map {
+            max(44, ceil($0.sizeThatFits(.unspecified).width))
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let gaps = Spacing.xxxs * CGFloat(max(0, subviews.count - 1))
+        let natural = minimumWidths(subviews).reduce(0, +) + gaps
+        let available = max(natural, proposal.width ?? natural)
+        return CGSize(width: Self.contentWidth(available: available, minimumWidth: natural), height: 54)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let gaps = Spacing.xxxs * CGFloat(max(0, subviews.count - 1))
+        let available = bounds.width - gaps
+        // The layout reports at least its intrinsic width before SwiftUI places it.
+        // Allow subpixel rounding of the proposal without exceeding the bounds.
+        let widths = Self.widths(for: minimumWidths(subviews), available: available)
+            ?? subviews.map { _ in max(0, available) / CGFloat(subviews.count) }
+        var x = bounds.minX
+        for (subview, width) in zip(subviews, widths) {
+            subview.place(at: CGPoint(x: x, y: bounds.minY), anchor: .topLeading,
+                          proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + Spacing.xxxs
+        }
     }
 }
 
 private struct SelectedNavigationGlass: ViewModifier {
     let isSelected: Bool
     let forceOpaque: Bool
+    let colorScheme: ColorScheme
 
     func body(content: Content) -> some View {
-        if forceOpaque {
+        if !isSelected {
             content
-                .background(
-                    isSelected ? SoftClubColor.elevatedSurface.opacity(0.72) : Color.clear,
-                    in: Capsule()
-                )
+        } else if forceOpaque {
+            content.background {
+                Capsule().fill(SoftClubColor.elevatedSurface)
+                    .overlay { Capsule().fill(ColorTokens.filledControl.opacity(colorScheme == .dark ? 0.18 : 0.08)) }
+            }
         } else if #available(iOS 26, *) {
-            if isSelected {
-                content
-                    .glassEffect(.regular.interactive(), in: .capsule)
+            let glass = Glass.regular.interactive()
+            if colorScheme == .dark {
+                content.glassEffect(glass.tint(ColorTokens.filledControl.opacity(0.24)), in: .capsule)
             } else {
-                content
+                content.glassEffect(glass, in: .capsule)
             }
         } else {
-            content
-                .background(
-                    isSelected ? SoftClubColor.elevatedSurface.opacity(0.62) : Color.clear,
-                    in: Capsule()
-                )
+            content.background(SoftClubColor.elevatedSurface.opacity(0.85), in: Capsule())
         }
     }
 }

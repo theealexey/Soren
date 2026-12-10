@@ -101,6 +101,8 @@ enum DebugHomeScenario: String, Sendable {
     case emptyUpcoming
     case partialRemaining
     case subscriptions
+    case calendarLayout
+    case calendarStress
 
     static func requested(in arguments: [String]) -> Self? {
         if arguments.contains("--home-scenario-annual") { return .annualScale }
@@ -108,6 +110,8 @@ enum DebugHomeScenario: String, Sendable {
         if arguments.contains("--home-scenario-dense-week") { return .denseWeek }
         if arguments.contains("--home-scenario-empty") { return .emptyUpcoming }
         if arguments.contains("--home-scenario-partial-remaining") { return .partialRemaining }
+        if arguments.contains("--calendar-stress-scenario") { return .calendarStress }
+        if arguments.contains("--calendar-layout-scenario") { return .calendarLayout }
         if arguments.contains("--subscriptions-scenario") { return .subscriptions }
         return nil
     }
@@ -115,6 +119,7 @@ enum DebugHomeScenario: String, Sendable {
     /// Only the subscriptions QA opt-in shares the live clock used by the other tabs.
     private static func homeClockScenario(in arguments: [String]) -> Self? {
         let scenario = requested(in: arguments)
+        if scenario == .calendarLayout || scenario == .calendarStress { return nil }
         if scenario == .subscriptions, arguments.contains("--qa05-live-clock") { return nil }
         return scenario
     }
@@ -274,6 +279,12 @@ enum DebugHomeScenario: String, Sendable {
                 ),
             ]
 
+        case .calendarLayout:
+            return calendarLayoutItems(stress: false)
+
+        case .calendarStress:
+            return calendarLayoutItems(stress: true)
+
         case .subscriptions:
             return [
                 item(
@@ -384,6 +395,37 @@ enum DebugHomeScenario: String, Sendable {
                     status: .archived
                 ),
             ]
+        }
+    }
+
+    private func calendarLayoutItems(stress: Bool) -> [RecurringItem] {
+        let calendar = Calendar.current
+        let now = Date()
+        let russian = PresentationLocale.current.language.languageCode?.identifier == "ru"
+        // Visual review uses one or two planned charges per day. Extreme counts
+        // require the separate Calendar-only entry argument.
+        let counts = stress ? [1, 2, 3, 5, 12, 102, 1002] : [1, 2, 0, 1, 0, 2, 1]
+        return counts.enumerated().flatMap { offset, count -> [RecurringItem] in
+            guard count > 0, let instant = calendar.date(byAdding: .day, value: offset, to: now),
+                  let day = try? BillingCivilDay.civilDate(containing: instant, in: calendar.timeZone),
+                  let canonical = try? BillingCivilDay.canonicalDate(for: day) else { return [] }
+            return (0..<count).map { index in
+                let spotify = (index + offset).isMultiple(of: 2)
+                let provider = spotify ? "Spotify" : "YouTube Premium"
+                let longTitle = russian ? "Альбомы и семейная подписка с пользовательским названием" :
+                    "A family subscription with a very long user-provided name"
+                let title = stress ? (index == 0 ? longTitle : "DS-02B QA \(offset + 1)-\(index)") : provider
+                let amount: Decimal = stress && index == 0 ? 123_456_789 : (spotify ? 199 : 299)
+                return RecurringItem(
+                    title: title,
+                    providerID: spotify ? "spotify" : "youtube_premium",
+                    providerName: provider,
+                    category: spotify ? .music : .video,
+                    amount: amount,
+                    startDate: canonical, nextChargeDate: canonical, autoRenew: !stress,
+                    endDate: stress ? canonical : nil, chargeReminder: .never
+                )
+            }
         }
     }
 
