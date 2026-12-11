@@ -1,6 +1,8 @@
 import Testing
 import SwiftUI
 import UIKit
+import Vision
+import XCTest
 @testable import Soren
 
 @Suite("AmountLabel — Currency Formatting")
@@ -234,5 +236,234 @@ struct SemanticComponentPaletteTests {
             value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)
         }
         return zip(linear, [0.2126, 0.7152, 0.0722]).reduce(0) { $0 + $1.0 * $1.1 }
+    }
+}
+
+@Suite("Recurring cost and Library presentation fitting")
+@MainActor
+struct LayoutIntegrityTests {
+    @Test(arguments: ["ru_RU", "en_US"])
+    func detailsCostCardsFitOrdinaryAmountsButStackLargeCosts(_ identifier: String) throws {
+        let locale = Locale(identifier: identifier)
+        let contentWidth = CGFloat(375) - 2 * Spacing.lg
+        let amountWidth = contentWidth - 2 * Spacing.md
+        let font = UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+
+        func cost(_ amount: Decimal) -> String {
+            NormalizedMoneyFormatter.string(amount: amount, currencyCode: "RUB", locale: locale)
+                .replacingOccurrences(of: "\u{00A0}", with: "\u{202F}")
+        }
+
+        #expect(ItemDetailsView.costsFitSideBySide(monthly: cost(75), annual: cost(900), width: contentWidth))
+
+        let widerAnnual = cost(1_500)
+        let requiredWidth = 2 * (RecurringCostAmount.width(of: widerAnnual, font: font) + 2 * Spacing.md)
+            + Spacing.sm
+        #expect(!ItemDetailsView.costsFitSideBySide(monthly: cost(125), annual: widerAnnual, width: requiredWidth - 1))
+        #expect(ItemDetailsView.costsFitSideBySide(monthly: cost(125), annual: widerAnnual, width: requiredWidth))
+
+        let maximum = try #require(Decimal(string: "999999999.99", locale: Locale(identifier: "en_US_POSIX")))
+        for (price, cycle) in [(Decimal(123_456_789), BillingCycle.monthly), (maximum, .monthly), (maximum, .weekly)] {
+            let annual = try cycle.annualEquivalent(for: price)
+            let values = [cost(annual / 12), cost(annual)]
+            #expect(!ItemDetailsView.costsFitSideBySide(monthly: values[0], annual: values[1], width: contentWidth))
+            for value in values {
+                let size = try #require(RecurringCostAmount.fittingSize(of: value, font: font, width: amountWidth))
+                #expect((17...24).contains(size))
+                #expect(RecurringCostAmount.width(of: value, font: font.withSize(size)) <= amountWidth)
+            }
+        }
+    }
+
+    @Test
+    func analyticsFitsTheCompleteEnglishAmountBetweenTheTypeBounds() throws {
+        let locale = Locale(identifier: "en_US")
+        let width = CGFloat(375) - 4 * Spacing.lg
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 40, weight: .regular)
+        let ordinary = NormalizedMoneyFormatter.string(amount: 125, currencyCode: "RUB", locale: locale)
+        let large = NormalizedMoneyFormatter.string(amount: 123_456_789, currencyCode: "RUB", locale: locale)
+
+        #expect(RecurringCostAmount.fittingSize(of: ordinary, font: font, width: width) == 40)
+        let fitted = try #require(RecurringCostAmount.fittingSize(of: large, font: font, width: width))
+        #expect(fitted >= 17)
+        #expect(fitted < 40)
+        #expect(RecurringCostAmount.width(of: large, font: font.withSize(fitted)) <= width)
+        #expect(RecurringCostAmount.fittingSize(of: large, font: font, width: 10) == nil)
+    }
+
+    @Test
+    func libraryReservesWidthForWholeWordsWithoutRequiringAnEntireSingleLine() {
+        let size: CGFloat = 17
+        let ordinary = LibrarySubscriptionRow.identityWidth(for: "Spotify", fontSize: size)
+        let russian = LibrarySubscriptionRow.identityWidth(
+            for: "Альбомы и семейная подписка с пользовательским названием", fontSize: size)
+        let english = LibrarySubscriptionRow.identityWidth(
+            for: "A family subscription with a very long user-provided name", fontSize: size)
+        let unbreakable = LibrarySubscriptionRow.identityWidth(
+            for: String(repeating: "W", count: 60), fontSize: size)
+
+        #expect(ordinary == 120)
+        #expect(russian > ordinary)
+        #expect(english == ordinary)
+        #expect(unbreakable > 375)
+    }
+}
+
+final class RecurringCostRenderingTests: XCTestCase {
+    @MainActor
+    func testPartialFXShowsFullTotalsAndMissingCurrency() async throws {
+        try await verifyAnalytics(includesLocalAmount: true)
+    }
+
+    @MainActor
+    func testUnavailableFXShowsNoFabricatedZero() async throws {
+        try await verifyAnalytics(includesLocalAmount: false)
+    }
+
+    @MainActor
+    func testHorizontalScrollRequiresMeasuredOverflow() async throws {
+        let font = UIFont.monospacedDigitSystemFont(ofSize: 24, weight: .regular)
+        let viewport: CGFloat = 295
+        let ordinary = "RUB 123,456,789.99"
+        let exceptional = "123,456,789,012,345,678,901,234,567,890,123,456,789.23 RUB"
+
+        for width in [nil, 0, viewport] as [CGFloat?] {
+            let mount = try Mount(RecurringCostAmount(value: ordinary, font: font, fittingWidth: width))
+            defer { mount.close() }
+            mount.window.layoutIfNeeded()
+            XCTAssertNil(horizontalScroll(in: mount.window), "Unexpected scroll for width \(String(describing: width))")
+        }
+
+        let mount = try Mount(
+            RecurringCostAmount(value: exceptional, font: font, fittingWidth: viewport)
+        )
+        defer { mount.close() }
+        var scroll: UIScrollView?
+        for _ in 0..<20 {
+            mount.window.layoutIfNeeded()
+            scroll = horizontalScroll(in: mount.window)
+            if scroll != nil { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        let scrollView = try XCTUnwrap(scroll)
+        XCTAssertLessThanOrEqual(scrollView.bounds.width, viewport + 0.5)
+        let contentWidth = RecurringCostAmount.width(of: exceptional, font: font.withSize(17))
+        XCTAssertGreaterThanOrEqual(scrollView.contentSize.width, contentWidth - 1)
+        XCTAssertEqual(scrollView.contentOffset.x, 0, accuracy: 1)
+        capture(mount.image(), name: "exceptional-amount-leading")
+
+        let end = scrollView.contentSize.width - scrollView.bounds.width
+        scrollView.setContentOffset(CGPoint(x: end, y: 0), animated: false)
+        XCTAssertGreaterThan(end, 0)
+        XCTAssertEqual(scrollView.contentOffset.x, end, accuracy: 1)
+        capture(mount.image(), name: "exceptional-amount-trailing")
+    }
+
+    @MainActor
+    private func verifyAnalytics(includesLocalAmount: Bool) async throws {
+        let fixture = try InMemoryPersistenceFixture()
+        let suite = "RecurringCostRenderingTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = UserPreferencesRepository(defaults: defaults)
+        var settings = preferences.load()
+        settings.defaultCurrencyCode = "RUB"
+        preferences.save(settings)
+
+        let now = Date.now
+        let day = try BillingCivilDay.civilDate(containing: now, in: .current)
+        let anchor = try BillingCivilDay.canonicalDate(for: day)
+        var items = [
+            RecurringItem(title: "Unquoted test subscription", amount: 10, currencyCode: "GBP",
+                          startDate: anchor, nextChargeDate: anchor, chargeReminder: .never)
+        ]
+        if includesLocalAmount {
+            items.append(
+                RecurringItem(title: "Local test subscription", amount: 123_456_789,
+                              startDate: anchor, nextChargeDate: anchor, chargeReminder: .never)
+            )
+        }
+        try fixture.recurringItems.saveAll(items)
+        let rates = ExchangeRates(base: "USD", date: now, rates: ["RUB": 90], fetchedAt: now)
+        let container = AppContainer(
+            repositories: fixture.repositories, preferences: preferences,
+            exchangeRateProvider: StaticExchangeRateProvider(rates: rates)
+        )
+        let mount = try Mount(AnalyticsView().environment(container))
+        defer { mount.close() }
+
+        let expected = includesLocalAmount
+            ? String(localized: "Частично")
+            : String(localized: "Курсы валют недоступны")
+        var image = mount.image()
+        var lines: [String] = []
+        for _ in 0..<24 {
+            try await Task.sleep(for: .milliseconds(100))
+            image = mount.image()
+            lines = try recognizedText(in: image)
+            if lines.contains(where: { $0.localizedCaseInsensitiveContains(expected) }),
+               lines.contains(where: { $0.contains("GBP") }) { break }
+        }
+        capture(image, name: includesLocalAmount ? "analytics-partial-fx" : "analytics-unavailable-fx")
+        XCTAssertTrue(lines.contains { $0.localizedCaseInsensitiveContains(expected) }, "\(lines)")
+        XCTAssertTrue(lines.contains { $0.contains("GBP") }, "\(lines)")
+        if includesLocalAmount {
+            for digits in ["123456789", "1481481468"] {
+                XCTAssertTrue(lines.contains { $0.filter(\.isNumber) == digits }, "\(lines)")
+            }
+        } else {
+            XCTAssertFalse(lines.contains { $0.filter(\.isNumber) == "0" && $0.contains("₽") }, "\(lines)")
+        }
+    }
+
+    @MainActor
+    private func horizontalScroll(in view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, scroll.contentSize.width > scroll.bounds.width + 1 {
+            return scroll
+        }
+        return view.subviews.lazy.compactMap { self.horizontalScroll(in: $0) }.first
+    }
+
+    private func recognizedText(in image: UIImage) throws -> [String] {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["ru-RU", "en-US"]
+        let cgImage = try XCTUnwrap(image.cgImage)
+        try VNImageRequestHandler(cgImage: cgImage).perform([request])
+        return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
+    }
+
+    private func capture(_ image: UIImage, name: String) {
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
+    private struct Mount {
+        let window: UIWindow
+        let previousKeyWindow: UIWindow?
+
+        init<Content: View>(_ content: Content) throws {
+            let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+            previousKeyWindow = scene.keyWindow
+            window = UIWindow(windowScene: scene)
+            window.rootViewController = UIHostingController(
+                rootView: content.dynamicTypeSize(.large).preferredColorScheme(.light)
+            )
+            window.makeKeyAndVisible()
+            window.layoutIfNeeded()
+        }
+
+        func image() -> UIImage {
+            UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+                window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+            }
+        }
+
+        func close() {
+            window.isHidden = true
+            previousKeyWindow?.makeKey()
+        }
     }
 }

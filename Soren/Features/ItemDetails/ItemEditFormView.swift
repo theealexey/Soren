@@ -38,7 +38,7 @@ struct ItemEditFormView: View {
         }
         .scrollContentBackground(.hidden)
         .background(ColorTokens.background)
-        .navigationTitle(String(localized: "Редактирование"))
+        .navigationTitle(String(localized: "itemDetails.edit.title"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) {

@@ -10,6 +10,7 @@ struct AnalyticsView: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.navigateToItem) private var navigateToItem
     @State private var viewModel: AnalyticsViewModel?
+    @State private var scrollWidth: CGFloat?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 32
     @ScaledMetric(relativeTo: .largeTitle) private var monthlySize = 40
@@ -107,12 +108,13 @@ struct AnalyticsView: View {
             .padding(.bottom, 16)
         }
         .scrollIndicators(.hidden)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
     }
 
     // MARK: - 1. Overview
 
     private func overviewSection(_ state: AnalyticsScreenState) -> some View {
-        AnalyticsSurface(inset: 20) {
+        AnalyticsSurface(inset: Spacing.lg) {
             VStack(alignment: .leading, spacing: Spacing.sm) {
                 Text("analytics.recurringCost")
                     .font(.system(size: heroCaptionSize, weight: .medium))
@@ -148,7 +150,7 @@ struct AnalyticsView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(minHeight: 152)
-        .padding(.horizontal, 20)
+        .padding(.horizontal, Spacing.lg)
     }
 
     private func overviewCards(_ state: AnalyticsScreenState) -> some View {
@@ -170,30 +172,31 @@ struct AnalyticsView: View {
                 }
             }
             VStack(alignment: .leading, spacing: 16) {
+                let amountWidth = scrollWidth.map { $0 - 4 * Spacing.lg }
                 heroMetric(
                     state.monthlyAggregation, title: "В месяц", size: monthlySize,
-                    failed: state.normalizationError != nil)
+                    failed: state.normalizationError != nil, fittingWidth: amountWidth)
                 heroMetric(
                     state.annualAggregation, title: "В год", size: annualSize,
-                    failed: state.normalizationError != nil)
+                    failed: state.normalizationError != nil, fittingWidth: amountWidth)
             }
         }
     }
 
     private func heroMetric(
         _ aggregation: RecurringSpendAggregationResult?, title: LocalizedStringKey,
-        size: CGFloat, failed: Bool
+        size: CGFloat, failed: Bool, fittingWidth: CGFloat? = nil
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.system(size: metricCaptionSize)).foregroundStyle(
                 SoftClubColor.textSecondary)
             if let total = aggregation?.total {
-                Text(
-                    NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode)
+                RecurringCostAmount(
+                    value: NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode),
+                    font: .monospacedDigitSystemFont(ofSize: size, weight: .regular),
+                    fittingWidth: fittingWidth
                 )
-                .font(.system(size: size)).monospacedDigit()
                 .foregroundStyle(SoftClubColor.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
                 if case .partial = aggregation {
                     Text("Частично").font(.caption).foregroundStyle(SoftClubColor.textSecondary)
                 }

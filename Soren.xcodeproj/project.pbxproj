@@ -18,6 +18,7 @@
 		0941461856266EC88A29F01E /* Shadows.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0730D410421B54FB89BDF8AA /* Shadows.swift */; };
 		0A7D371DE5A2AC1F73757D01 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 307D577BAEC1D1D03AB99D9F /* Localizable.xcstrings */; };
 		0B02B6F86D5888DF4761D60D /* LibraryPlaceholderView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 759C37B3FCD48C89A97006CB /* LibraryPlaceholderView.swift */; };
+		D502C1000000000000000002 /* RecurringCostAmount.swift in Sources */ = {isa = PBXBuildFile; fileRef = D502C1000000000000000001 /* RecurringCostAmount.swift */; };
 		0B0F17015B71292BB90DC1E5 /* RecurringItemFormFields.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34047924A1C9CC4DB9DF675D /* RecurringItemFormFields.swift */; };
 		0B2E3988602DFFDC732E24E8 /* BillingCycleTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 741C5159A29C5FE9FA23F568 /* BillingCycleTests.swift */; };
 		0CCA7C1325F1D9B002DA7621 /* SupportedCurrency.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37EB3BB46B0020447F7E9CB0 /* SupportedCurrency.swift */; };
@@ -340,6 +341,7 @@
 		335CFDDA67A8B09141C4A214 /* GetActiveItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetActiveItems.swift; sourceTree = "<group>"; };
 		336084808B57CA32842434F2 /* Bundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Bundle.swift; sourceTree = "<group>"; };
 		339444BD13EEC0437916A2E4 /* StoreRecoveryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StoreRecoveryView.swift; sourceTree = "<group>"; };
+		D502C1000000000000000001 /* RecurringCostAmount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecurringCostAmount.swift; sourceTree = "<group>"; };
 		34047924A1C9CC4DB9DF675D /* RecurringItemFormFields.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecurringItemFormFields.swift; sourceTree = "<group>"; };
 		3442B666B8433A69DB9762E2 /* RecurringItemRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecurringItemRepository.swift; sourceTree = "<group>"; };
 		37D894AE57EE24BDE2C349DB /* StatBlockTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatBlockTests.swift; sourceTree = "<group>"; };
@@ -1168,6 +1170,7 @@
 				1BFC60614BDD0169BC0BA6B0 /* InsightCard.swift */,
 				D608B428CBCD3D27DA555CD0 /* PremiumCard.swift */,
 				7594AC2BF9C18EA3752F7938 /* ProviderIcon.swift */,
+				D502C1000000000000000001 /* RecurringCostAmount.swift */,
 				34047924A1C9CC4DB9DF675D /* RecurringItemFormFields.swift */,
 				323D31D8EF35B87ADA825188 /* SectionHeader.swift */,
 				AA75DA9D8213E0F85264205F /* SorenListRow.swift */,
@@ -1618,6 +1621,7 @@
 				3185C5DD77457E44D73D7463 /* ProviderTemplate.swift in Sources */,
 				E1B1D3C77391D10CC31EF694 /* RecurringItem+ProviderTemplate.swift in Sources */,
 				61F023309389D0FAAB60DBFB /* RecurringItem.swift in Sources */,
+				D502C1000000000000000002 /* RecurringCostAmount.swift in Sources */,
 				0B0F17015B71292BB90DC1E5 /* RecurringItemFormFields.swift in Sources */,
 				42F8B50D7C256BA73B7A0466 /* RecurringItemFormatter.swift in Sources */,
 				D3FDAAE8713DC3970947E010 /* RecurringItemMapper.swift in Sources */,

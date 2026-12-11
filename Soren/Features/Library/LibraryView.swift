@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Library View
 
@@ -567,7 +568,7 @@ struct LibraryView: View {
 
 // MARK: - Subscription Row
 
-private struct LibrarySubscriptionRow: View {
+struct LibrarySubscriptionRow: View {
     static let artworkSpacing: CGFloat = 14
     static let textInset = ProviderIcon.Size.medium.frame + artworkSpacing
     private static let minimumIdentityWidth: CGFloat = 120
@@ -595,14 +596,15 @@ private struct LibrarySubscriptionRow: View {
     }
 
     private var compactLayout: some View {
-        ViewThatFits(in: .horizontal) {
+        let minimumWidth = Self.identityWidth(for: item.title, fontSize: titleFontSize)
+        return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: Self.artworkSpacing) {
                 providerArtwork
                     .accessibilityHidden(true)
                 compactIdentity
                     .frame(
-                        minWidth: Self.minimumIdentityWidth,
-                        idealWidth: Self.minimumIdentityWidth,
+                        minWidth: minimumWidth,
+                        idealWidth: minimumWidth,
                         maxWidth: .infinity,
                         alignment: .leading
                     )
@@ -621,6 +623,17 @@ private struct LibrarySubscriptionRow: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
+    }
+
+    static func identityWidth(for title: String, fontSize: CGFloat) -> CGFloat {
+        let font = UIFont.systemFont(ofSize: fontSize, weight: .medium)
+        var minimum = minimumIdentityWidth
+        title.enumerateSubstrings(in: title.startIndex..<title.endIndex, options: [.byWords, .localized]) {
+            word, _, _, _ in
+            guard let word else { return }
+            minimum = max(minimum, ceil((word as NSString).size(withAttributes: [.font: font]).width))
+        }
+        return minimum
     }
 
     private var accessibilityLayout: some View {

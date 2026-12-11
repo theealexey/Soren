@@ -157,6 +157,12 @@
         "ru" : { "stringUnit" : { "state" : "translated", "value" : "Проверьте параметры и даты подписки." } }
       }
     },
+    "itemDetails.edit.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Edit" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Изменить" } }
+      }
+    },
     "itemDetails.action.correct" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Edit" } },

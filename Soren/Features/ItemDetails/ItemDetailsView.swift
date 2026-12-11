@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Item Details View
 
@@ -8,6 +9,7 @@ struct ItemDetailsView: View {
     // The factory supplies an initial model. Retain it for this sheet's lifetime,
     // including nested Edit presentation and asynchronous action completion.
     @State private var viewModel: ItemDetailsViewModel
+    @State private var scrollWidth: CGFloat?
 
     init(viewModel: ItemDetailsViewModel) {
         _viewModel = State(initialValue: viewModel)
@@ -40,6 +42,7 @@ struct ItemDetailsView: View {
             .padding(.horizontal, Spacing.lg)
             .padding(.vertical, Spacing.md)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
         .background(ColorTokens.componentCanvas)
         .navigationTitle(viewModel.item.title)
         .navigationBarTitleDisplayMode(.inline)
@@ -308,30 +311,59 @@ struct ItemDetailsView: View {
     // MARK: - Cost Card
 
     private var costCard: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
+        let monthly = formattedCost(viewModel.normalizedMonthlyAmount)
+        let annual = formattedCost(viewModel.normalizedAnnualAmount)
+        let width = scrollWidth.map { $0 - 2 * Spacing.lg }
+        let font = UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+
+        return VStack(alignment: .leading, spacing: Spacing.sm) {
             SectionHeader(String(localized: "Стоимость"))
 
-            Grid(horizontalSpacing: Spacing.sm) {
-                GridRow {
-                    PremiumCard(.elevated) {
-                        StatBlock(
-                            title: "В месяц",
-                            amount: viewModel.normalizedMonthlyAmount,
-                            currency: viewModel.item.currencyCode,
-                            amountSize: .large,
-                            normalized: true
-                        )
-                    }
+            if let width, Self.costsFitSideBySide(monthly: monthly, annual: annual, width: width) {
+                let halfWidth = (width - Spacing.sm) / 2
+                HStack(alignment: .top, spacing: Spacing.sm) {
+                    costMetric("В месяц", value: monthly, font: font, fittingWidth: nil)
+                        .frame(width: halfWidth)
+                    costMetric("В год", value: annual, font: font, fittingWidth: nil)
+                        .frame(width: halfWidth)
+                }
+            } else {
+                let amountWidth = width.map { $0 - 2 * Spacing.md }
+                costMetric("В месяц", value: monthly, font: font, fittingWidth: amountWidth)
+                costMetric("В год", value: annual, font: font, fittingWidth: amountWidth)
+            }
+        }
+    }
 
-                    PremiumCard(.elevated) {
-                        StatBlock(
-                            title: "В год",
-                            amount: viewModel.normalizedAnnualAmount,
-                            currency: viewModel.item.currencyCode,
-                            amountSize: .large,
-                            normalized: true
-                        )
-                    }
+    static func costsFitSideBySide(monthly: String?, annual: String?, width: CGFloat) -> Bool {
+        let amountWidth = (width - Spacing.sm) / 2 - 2 * Spacing.md
+        let font = UIFont.monospacedSystemFont(ofSize: 24, weight: .regular)
+        return amountWidth > 0 && [monthly, annual].compactMap { $0 }.allSatisfy {
+            RecurringCostAmount.width(of: $0, font: font) <= amountWidth
+        }
+    }
+
+    private func formattedCost(_ amount: Decimal?) -> String? {
+        amount.map {
+            NormalizedMoneyFormatter.string(amount: $0, currencyCode: viewModel.item.currencyCode)
+                .replacingOccurrences(of: "\u{00A0}", with: "\u{202F}")
+        }
+    }
+
+    private func costMetric(
+        _ title: LocalizedStringKey, value: String?, font: UIFont, fittingWidth: CGFloat?
+    ) -> some View {
+        PremiumCard(.elevated) {
+            VStack(alignment: .leading, spacing: Spacing.xxs) {
+                Text(title)
+                    .overlineStyle()
+                if let value {
+                    RecurringCostAmount(value: value, font: font, fittingWidth: fittingWidth)
+                        .foregroundStyle(ColorTokens.textPrimary)
+                } else {
+                    Text("normalization.unavailable")
+                        .font(Typography.footnote)
+                        .foregroundStyle(ColorTokens.textSecondary)
                 }
             }
         }
