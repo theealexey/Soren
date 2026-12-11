@@ -792,7 +792,7 @@ private struct PrototypeSubscription: Identifiable, Hashable {
         ),
         Self(
             id: 7,
-            title: "Microsoft 365 Family — расширенный семейный план",
+            title: "Microsoft 365 Family",
             providerID: "microsoft_365",
             category: .productivity,
             amount: 1_199,

@@ -107,7 +107,7 @@ extension ProviderCatalog {
               tags: ["streaming", "mts"],
               brandColorHex: "#E30611", companyLogoFallbackDomain: "kion.ru",
               plans: [
-                  .init(id: "kion", name: "KION", referenceAmount: 299, billingCycle: .monthly, features: "Оригиналы МТС, 4K"),
+                  .init(id: "kion", name: "Ежемесячно", referenceAmount: 299, billingCycle: .monthly, features: "Оригиналы МТС, 4K"),
               ]),
 
         .init(id: "start", displayName: "START",
@@ -117,7 +117,7 @@ extension ProviderCatalog {
               tags: ["streaming"],
               brandColorHex: "#F43B3B", companyLogoFallbackDomain: "start.ru",
               plans: [
-                  .init(id: "start", name: "START", referenceAmount: 399, billingCycle: .monthly, features: "Оригинальные сериалы, 4K"),
+                  .init(id: "start", name: "Ежемесячно", referenceAmount: 399, billingCycle: .monthly, features: "Оригинальные сериалы, 4K"),
               ]),
 
         .init(id: "premier", displayName: "PREMIER",
@@ -127,7 +127,7 @@ extension ProviderCatalog {
               tags: ["streaming"],
               brandColorHex: "#FF1F8E", companyLogoFallbackDomain: "premier.one",
               plans: [
-                  .init(id: "premier", name: "PREMIER", referenceAmount: 299, billingCycle: .monthly, features: "ТНТ, ТВ-3, 2×2, оригиналы"),
+                  .init(id: "premier", name: "Ежемесячно", referenceAmount: 299, billingCycle: .monthly, features: "ТНТ, ТВ-3, 2×2, оригиналы"),
               ]),
 
         .init(id: "ivi", displayName: "IVI",
@@ -199,7 +199,7 @@ extension ProviderCatalog {
               tags: ["marketplace"],
               brandColorHex: "#CB11AB", companyLogoFallbackDomain: "wildberries.ru",
               plans: [
-                  .init(id: "standard", name: "WB Клуб", referenceAmount: 349, billingCycle: .monthly, features: "Скидки, бесплатная доставка"),
+                  .init(id: "standard", name: "Ежемесячно", referenceAmount: 349, billingCycle: .monthly, features: "Скидки, бесплатная доставка"),
               ]),
 
         .init(id: "yandex_market_plus", displayName: "Яндекс Маркет Плюс",
@@ -209,7 +209,7 @@ extension ProviderCatalog {
               tags: ["marketplace", "yandex"],
               brandColorHex: "#FC3F1D", companyLogoFallbackDomain: "market.yandex.ru",
               plans: [
-                  .init(id: "standard", name: "Маркет Плюс", referenceAmount: 199, billingCycle: .monthly, features: "Кешбэк, бесплатная доставка"),
+                  .init(id: "standard", name: "Ежемесячно", referenceAmount: 199, billingCycle: .monthly, features: "Кешбэк, бесплатная доставка"),
               ]),
 
         .init(id: "samokat", displayName: "Самокат Плюс",

@@ -363,7 +363,7 @@ enum DebugHomeScenario: String, Sendable {
                 ),
                 item(
                     id: 48,
-                    title: "Microsoft 365 Family — расширенный семейный план",
+                    title: "Microsoft 365 Family",
                     providerID: "microsoft_365",
                     providerName: "Microsoft 365",
                     category: .productivity,

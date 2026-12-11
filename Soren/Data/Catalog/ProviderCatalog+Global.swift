@@ -70,8 +70,8 @@ extension ProviderCatalog {
               brandColorHex: "#000000",
               plans: [
                   // Price raised to $12.99/month in August 2025
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 12.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 99.99, billingCycle: .annual, features: "Экономия ~$56"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 12.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 99.99, billingCycle: .annual, features: "Экономия ~$56"),
               ]),
 
         .init(id: "amazon_prime_video", displayName: "Amazon Prime Video", aliases: ["амазон", "prime video"],
@@ -79,7 +79,7 @@ extension ProviderCatalog {
               tags: ["streaming", "amazon"],
               brandColorHex: "#00A8E1", companyLogoFallbackDomain: "primevideo.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 8.99, billingCycle: .monthly, features: "Только видео"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 8.99, billingCycle: .monthly, features: "Только видео"),
               ]),
 
         .init(id: "crunchyroll", displayName: "Crunchyroll", aliases: ["кранчиролл", "аниме"],
@@ -97,8 +97,8 @@ extension ProviderCatalog {
               tags: ["streaming", "arthouse"],
               brandColorHex: "#001B38", companyLogoFallbackDomain: "mubi.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 14.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 107.88, billingCycle: .annual, features: "Экономия ~$72"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 14.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 107.88, billingCycle: .annual, features: "Экономия ~$72"),
               ]),
 
         // MARK: Music
@@ -260,9 +260,9 @@ extension ProviderCatalog {
               brandColorHex: "#000000", companyLogoFallbackDomain: "github.com",
               plans: [
                   // Copilot Pro+ ($39/mo) added 2025; annual Copilot Pro = $100/year
-                  .init(id: "individual", name: "Copilot Pro", referenceAmount: 10, billingCycle: .monthly),
-                  .init(id: "individual_annual", name: "Copilot Pro (год)", referenceAmount: 100, billingCycle: .annual),
-                  .init(id: "pro_plus", name: "Copilot Pro+", referenceAmount: 39, billingCycle: .monthly, features: "Расширенные модели, большие контексты"),
+                  .init(id: "individual", name: "Pro", referenceAmount: 10, billingCycle: .monthly),
+                  .init(id: "individual_annual", name: "Pro (год)", referenceAmount: 100, billingCycle: .annual),
+                  .init(id: "pro_plus", name: "Pro+", referenceAmount: 39, billingCycle: .monthly, features: "Расширенные модели, большие контексты"),
                   .init(id: "business", name: "Business", referenceAmount: 19, billingCycle: .monthly, features: "Управление командой, политики"),
               ]),
 
@@ -367,7 +367,7 @@ extension ProviderCatalog {
               plans: [
                   // "All Apps" renamed to "Creative Cloud Pro" on August 1, 2025
                   .init(id: "photography", name: "Photography", referenceAmount: 19.99, billingCycle: .monthly, features: "Lightroom + Photoshop, 20 ГБ"),
-                  .init(id: "all_apps", name: "Creative Cloud Pro", referenceAmount: 69.99, billingCycle: .monthly, features: "Все 20+ приложений, 100 ГБ"),
+                  .init(id: "all_apps", name: "Pro", referenceAmount: 69.99, billingCycle: .monthly, features: "Все 20+ приложений, 100 ГБ"),
               ]),
 
         .init(id: "telegram_premium", displayName: "Telegram Premium",
@@ -378,9 +378,9 @@ extension ProviderCatalog {
               plans: [
                   // Telegram FAQ: "price depends on your country and region."
                   // No universal default; users must enter their actual charge.
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 0, billingCycle: .monthly,
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 0, billingCycle: .monthly,
                         features: "Файлы до 4 ГБ, без рекламы, Premium-стикеры"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 0, billingCycle: .annual,
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 0, billingCycle: .annual,
                         features: "Файлы до 4 ГБ, без рекламы, Premium-стикеры"),
               ]),
 
@@ -391,8 +391,8 @@ extension ProviderCatalog {
               brandColorHex: "#4687FF", companyLogoFallbackDomain: "nordvpn.com",
               plans: [
                   // Basic tier reference prices (US 2026)
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 12.99, billingCycle: .monthly, features: "6 устройств"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 59.88, billingCycle: .annual, features: "~$4.99/мес"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 12.99, billingCycle: .monthly, features: "6 устройств"),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 59.88, billingCycle: .annual, features: "~$4.99/мес"),
               ]),
 
         .init(id: "surfshark", displayName: "Surfshark", aliases: ["серфшарк"],
@@ -400,8 +400,8 @@ extension ProviderCatalog {
               tags: ["vpn"],
               brandColorHex: "#178BF1", companyLogoFallbackDomain: "surfshark.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 15.45, billingCycle: .monthly, features: "Безлимитные устройства"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 47.88, billingCycle: .annual, features: "~$3.99/мес"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 15.45, billingCycle: .monthly, features: "Безлимитные устройства"),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 47.88, billingCycle: .annual, features: "~$3.99/мес"),
               ]),
 
         .init(id: "mullvad", displayName: "Mullvad VPN", aliases: ["мулвад"],
@@ -418,8 +418,8 @@ extension ProviderCatalog {
               tags: ["delivery", "amazon"],
               brandColorHex: "#FF9900",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 14.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 139, billingCycle: .annual, features: "Экономия ~$41"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 14.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 139, billingCycle: .annual, features: "Экономия ~$41"),
               ]),
 
         // MARK: Games
@@ -463,8 +463,8 @@ extension ProviderCatalog {
               brandColorHex: "#0070C9",
               logoPresentation: .appIcon,
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 6.99, billingCycle: .monthly, features: "200+ игр, до 6 чел."),
-                  .init(id: "annual", name: "Annual", referenceAmount: 49.99, billingCycle: .annual, features: "200+ игр, до 6 чел., экономия ~$34"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 6.99, billingCycle: .monthly, features: "200+ игр, до 6 чел."),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 49.99, billingCycle: .annual, features: "200+ игр, до 6 чел., экономия ~$34"),
               ]),
 
         // MARK: Health
@@ -473,8 +473,8 @@ extension ProviderCatalog {
               tags: ["fitness"],
               brandColorHex: "#FC4C02", companyLogoFallbackDomain: "strava.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 11.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 79.99, billingCycle: .annual, features: "Экономия ~$64"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 11.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 79.99, billingCycle: .annual, features: "Экономия ~$64"),
               ]),
 
         .init(id: "headspace", displayName: "Headspace", aliases: ["хедспейс"],
@@ -482,8 +482,8 @@ extension ProviderCatalog {
               tags: ["meditation"],
               brandColorHex: "#F47D31", companyLogoFallbackDomain: "headspace.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 12.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 69.99, billingCycle: .annual, features: "Экономия ~$86"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 12.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 69.99, billingCycle: .annual, features: "Экономия ~$86"),
               ]),
 
         .init(id: "apple_fitness_plus", displayName: "Apple Fitness+", aliases: ["фитнес плюс"],
@@ -492,8 +492,8 @@ extension ProviderCatalog {
               brandColorHex: "#97D608",
               logoPresentation: .appIcon,
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 9.99, billingCycle: .monthly),
-                  .init(id: "annual", name: "Annual", referenceAmount: 79.99, billingCycle: .annual, features: "Экономия ~$40"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 9.99, billingCycle: .monthly),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 79.99, billingCycle: .annual, features: "Экономия ~$40"),
               ]),
 
         // MARK: Education
@@ -515,8 +515,8 @@ extension ProviderCatalog {
               tags: ["courses"],
               brandColorHex: "#0056D2", companyLogoFallbackDomain: "coursera.org",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 59, billingCycle: .monthly, features: "Все курсы и сертификаты"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 399, billingCycle: .annual, features: "Экономия ~$309"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 59, billingCycle: .monthly, features: "Все курсы и сертификаты"),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 399, billingCycle: .annual, features: "Экономия ~$309"),
               ]),
 
         // MARK: Books
@@ -525,7 +525,7 @@ extension ProviderCatalog {
               tags: ["books", "amazon"],
               brandColorHex: "#FF9900",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 11.99, billingCycle: .monthly, features: "1M+ книг и журналов"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 11.99, billingCycle: .monthly, features: "1M+ книг и журналов"),
               ]),
 
         .init(id: "audible", displayName: "Audible", aliases: ["аудибл", "аудиокниги"],
@@ -543,8 +543,8 @@ extension ProviderCatalog {
               tags: ["delivery"],
               brandColorHex: "#000000", companyLogoFallbackDomain: "uber.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 9.99, billingCycle: .monthly, features: "Без комиссии доставки"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 99, billingCycle: .annual, features: "Экономия ~$21"),
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 9.99, billingCycle: .monthly, features: "Без комиссии доставки"),
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 99, billingCycle: .annual, features: "Экономия ~$21"),
               ]),
 
         // MARK: Creators & Donations
@@ -636,9 +636,9 @@ extension ProviderCatalog {
               managementURL: URL(string: "https://discord.com/settings/premium"),
               brandColorHex: "#5865F2", companyLogoFallbackDomain: "discord.com",
               plans: [
-                  .init(id: "basic_monthly", name: "Nitro Basic", referenceAmount: 2.99, billingCycle: .monthly,
+                  .init(id: "basic_monthly", name: "Basic", referenceAmount: 2.99, billingCycle: .monthly,
                         features: "Custom emoji, анимированный аватар"),
-                  .init(id: "basic_annual", name: "Nitro Basic (год)", referenceAmount: 29.99, billingCycle: .annual,
+                  .init(id: "basic_annual", name: "Basic (год)", referenceAmount: 29.99, billingCycle: .annual,
                         features: "~$2.50/мес"),
                   .init(id: "nitro_monthly", name: "Nitro", referenceAmount: 9.99, billingCycle: .monthly,
                         features: "2 буста, файлы 500 МБ, HD-стриминг"),
@@ -653,9 +653,9 @@ extension ProviderCatalog {
               managementURL: URL(string: "https://www.reddit.com/premium"),
               brandColorHex: "#FF4500", companyLogoFallbackDomain: "reddit.com",
               plans: [
-                  .init(id: "monthly", name: "Monthly", referenceAmount: 5.99, billingCycle: .monthly,
+                  .init(id: "monthly", name: "Ежемесячно", referenceAmount: 5.99, billingCycle: .monthly,
                         features: "Без рекламы, 700 монет/мес"),
-                  .init(id: "annual", name: "Annual", referenceAmount: 49.99, billingCycle: .annual,
+                  .init(id: "annual", name: "catalog.tier.annual", referenceAmount: 49.99, billingCycle: .annual,
                         features: "~$4.17/мес"),
               ]),
 

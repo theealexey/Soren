@@ -1912,6 +1912,23 @@
         }
       }
     },
+    "catalog.tier.annual" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Annual"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ежегодно"
+          }
+        }
+      }
+    },
     "Copilot Pro (год)" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -2226,6 +2243,17 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Privacy mode, SSO, audit log"
+          }
+        }
+      }
+    },
+    "Pro (год)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pro (annual)"
           }
         }
       }

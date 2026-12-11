@@ -431,9 +431,8 @@ struct PresentationLocalizationTests {
                 [tier.name, tier.features].compactMap { $0 }
             }
         )
-        let approvedVerbatimBrands: Set<String> = ["WB Клуб"]
-
-        #expect(approvedVerbatimBrands.isSubset(of: tierMetadata))
+        let wbClub = try #require(providers.first { $0.id == "wb_club" })
+        #expect(wbClub.displayName == "WB Клуб")
 
         for source in tierMetadata.sorted() {
             let localized = String(
@@ -447,12 +446,7 @@ struct PresentationLocalizationTests {
                 "Empty English tier localization for: \(source)"
             )
 
-            if approvedVerbatimBrands.contains(source) {
-                #expect(
-                    localized == source,
-                    "Approved brand must remain verbatim: \(source)"
-                )
-            } else if containsCyrillic(source) {
+            if containsCyrillic(source) {
                 #expect(
                     localized != source && !containsCyrillic(localized),
                     "Missing English tier localization for: \(source)"
