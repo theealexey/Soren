@@ -23,6 +23,7 @@ struct TierChipView: View {
     let tier: PlanTier
     let pricingPresentation: TierChipPricingPresentation
     let isSelected: Bool
+    var fillsRowHeight = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
@@ -84,7 +85,8 @@ struct TierChipView: View {
         .frame(
             minWidth: 100,
             maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil,
-            alignment: .leading
+            maxHeight: fillsRowHeight ? .infinity : nil,
+            alignment: .topLeading
         )
         .background(
             isSelected ? ColorTokens.filledControl : ColorTokens.surfaceElevated,

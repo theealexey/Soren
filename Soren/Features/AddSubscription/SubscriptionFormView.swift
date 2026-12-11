@@ -134,13 +134,15 @@ struct SubscriptionFormView: View {
                 Group {
                     if dynamicTypeSize.isAccessibilitySize {
                         VStack(spacing: Spacing.xs) {
-                            tierButtons
+                            tierButtons()
                         }
                         .padding(.horizontal, Spacing.xxs)
                     } else {
                         ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: Spacing.sm) {
-                                tierButtons
+                            Grid(horizontalSpacing: Spacing.sm) {
+                                GridRow {
+                                    tierButtons(fillsRowHeight: true)
+                                }
                             }
                             .padding(.horizontal, Spacing.xxs)
                         }
@@ -156,7 +158,7 @@ struct SubscriptionFormView: View {
         }
     }
 
-    private var tierButtons: some View {
+    private func tierButtons(fillsRowHeight: Bool = false) -> some View {
         ForEach(viewModel.availableTiers) { tier in
             Button {
                 if viewModel.selectedTier?.id == tier.id {
@@ -169,7 +171,8 @@ struct SubscriptionFormView: View {
                 TierChipView(
                     tier: tier,
                     pricingPresentation: viewModel.tierPricingPresentation(for: tier),
-                    isSelected: viewModel.selectedTier?.id == tier.id
+                    isSelected: viewModel.selectedTier?.id == tier.id,
+                    fillsRowHeight: fillsRowHeight
                 )
             }
             .buttonStyle(.plain)

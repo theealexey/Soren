@@ -96,3 +96,120 @@ final class AddSubscriptionLifetimeTests: XCTestCase {
         XCTAssertTrue(title.waitForNonExistence(timeout: 5))
     }
 }
+
+final class TierCarouselGeometryTests: XCTestCase {
+    @MainActor
+    func testRussianMubiCarouselMatchesTallestCardAndKeepsSelectionStable() throws {
+        let app = openForm(provider: "MUBI", language: "ru", region: "RU")
+        let monthly = tier("Ежемесячно", in: app)
+        let annual = tier("Ежегодно", in: app)
+        XCTAssertTrue(monthly.waitForExistence(timeout: 5))
+        XCTAssertTrue(annual.waitForExistence(timeout: 5))
+        assertAligned(monthly, annual, name: "MUBI RU default")
+        let initialHeight = annual.frame.height
+        capture("mubi-ru-default")
+
+        annual.tap()
+        XCTAssertTrue(annual.isSelected)
+        XCTAssertFalse(monthly.isSelected)
+        assertAligned(monthly, annual, name: "MUBI RU annual selected")
+        XCTAssertEqual(annual.frame.height, initialHeight, accuracy: 0.5)
+        capture("mubi-ru-annual-selected")
+    }
+
+    @MainActor
+    func testEnglishCopilotCarouselScrollsWithAlignedCards() {
+        let app = openForm(provider: "GitHub Copilot", language: "en", region: "US")
+        let monthly = tier("Pro", in: app)
+        let annual = tier("Pro (annual)", in: app)
+        let plus = tier("Pro+", in: app)
+        XCTAssertTrue(monthly.waitForExistence(timeout: 5))
+        XCTAssertTrue(annual.waitForExistence(timeout: 5))
+        assertAligned(monthly, annual, name: "Copilot EN default")
+        capture("copilot-en-default")
+
+        let start = annual.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5))
+        let end = monthly.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertTrue(plus.waitForExistence(timeout: 5))
+        XCTAssertTrue(plus.isHittable)
+        let business = tier("Business", in: app)
+        XCTAssertTrue(business.isHittable)
+        assertAligned(plus, business, name: "Copilot EN after scrolling")
+        capture("copilot-en-scrolled")
+    }
+
+    @MainActor
+    func testAccessibilityMubiUsesIndependentCardHeights() {
+        let app = openForm(provider: "MUBI", language: "ru", region: "RU", accessibility: true)
+        let monthly = tier("Ежемесячно", in: app)
+        let annual = tier("Ежегодно", in: app)
+        XCTAssertTrue(monthly.waitForExistence(timeout: 5))
+        XCTAssertTrue(annual.waitForExistence(timeout: 5))
+        let monthlyFrame = monthly.frame
+        let annualFrame = annual.frame
+        print("MUBI RU AX2 frames: monthly \(monthlyFrame), annual \(annualFrame)")
+        XCTAssertEqual(monthlyFrame.minX, annualFrame.minX, accuracy: 0.5)
+        XCTAssertEqual(monthlyFrame.width, annualFrame.width, accuracy: 0.5)
+        XCTAssertGreaterThanOrEqual(annualFrame.minY, monthlyFrame.maxY)
+        XCTAssertGreaterThan(annualFrame.height, monthlyFrame.height + 0.5)
+        capture("mubi-ru-ax2")
+    }
+
+    @MainActor
+    private func openForm(
+        provider: String,
+        language: String,
+        region: String,
+        accessibility: Bool = false
+    ) -> XCUIApplication {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = [
+            "--subscriptions-scenario", "--subscriptions-light",
+            "-AppleLanguages", "(\(language))", "-AppleLocale", "\(language)_\(region)",
+            "-UIPreferredContentSizeCategoryName",
+            accessibility ? "UICTContentSizeCategoryAccessibilityL" : "UICTContentSizeCategoryL"
+        ]
+        app.launch()
+
+        let add = app.buttons[language == "ru" ? "Добавить подписку" : "Add Subscription"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10))
+        add.tap()
+        let prompt = language == "ru" ? "Поиск сервисов" : "Search services"
+        let search = app.searchFields[prompt]
+        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        search.tap()
+        search.typeText(provider)
+        let result = app.buttons.containing(.staticText, identifier: provider).firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        result.tap()
+        return app
+    }
+
+    @MainActor
+    private func tier(_ label: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(
+            NSPredicate(format: "label == %@ OR label BEGINSWITH %@", label, label + ",")
+        ).firstMatch
+    }
+
+    @MainActor
+    private func assertAligned(_ leading: XCUIElement, _ trailing: XCUIElement, name: String) {
+        let first = leading.frame
+        let second = trailing.frame
+        print("\(name) frames: \(first), \(second)")
+        XCTAssertGreaterThan(first.height, 0)
+        XCTAssertEqual(first.height, second.height, accuracy: 0.5)
+        XCTAssertEqual(first.minY, second.minY, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(first.maxX, second.minX)
+    }
+
+    @MainActor
+    private func capture(_ name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
