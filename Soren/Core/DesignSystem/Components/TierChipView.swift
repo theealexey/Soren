@@ -17,6 +17,9 @@ enum TierChipPricingPresentation: Equatable {
 /// TierChipView(tier: tier, pricingPresentation: .manualEntry, isSelected: true)
 /// ```
 struct TierChipView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var titleSize = 15.0
+
     let tier: PlanTier
     let pricingPresentation: TierChipPricingPresentation
     let isSelected: Bool
@@ -25,8 +28,9 @@ struct TierChipView: View {
         VStack(alignment: .leading, spacing: Spacing.xxs) {
             HStack(spacing: Spacing.xxs) {
                 Text(localized(tier.name))
-                    .font(Typography.captionMedium)
+                    .font(.system(size: titleSize, weight: .semibold))
                     .foregroundStyle(primaryForeground)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
 
                 Image(systemName: "checkmark")
@@ -43,7 +47,7 @@ struct TierChipView: View {
                 AmountLabel(
                     money.amount,
                     currency: money.currencyCode,
-                    size: .small,
+                    size: .tier,
                     cycle: cycleLabel(for: billingCycle),
                     tint: primaryForeground,
                     cycleTint: supportingForeground
@@ -72,12 +76,16 @@ struct TierChipView: View {
                 Text(localized(features))
                     .font(Typography.footnote)
                     .foregroundStyle(supportingForeground)
-                    .lineLimit(2)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
             }
         }
         .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xs)
-        .frame(minWidth: 100, alignment: .leading)
+        .frame(
+            minWidth: 100,
+            maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : nil,
+            alignment: .leading
+        )
         .background(
             isSelected ? ColorTokens.filledControl : ColorTokens.surfaceElevated,
             in: RoundedRectangle(cornerRadius: CornerRadius.medium)

@@ -15,6 +15,8 @@ struct ItemDetailsView: View {
         _viewModel = State(initialValue: viewModel)
     }
     @Environment(\.dismiss) private var dismiss
+    @ScaledMetric(relativeTo: .title2) private var heroTitleSize = 22.0
+    @ScaledMetric(relativeTo: .caption) private var statusTextSize = 15.0
 
     var body: some View {
         ScrollView {
@@ -165,13 +167,15 @@ struct ItemDetailsView: View {
             }
 
             Text(viewModel.item.title)
-                .font(Typography.title)
+                .font(.system(size: heroTitleSize))
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(ColorTokens.componentPrimary)
 
             AmountLabel(
                 viewModel.item.amount,
                 currency: viewModel.item.currencyCode,
-                size: .hero,
+                size: .detailHero,
                 cycle: cycleLabel,
                 tint: ColorTokens.componentPrimary,
                 cycleTint: ColorTokens.componentSupporting
@@ -193,16 +197,30 @@ struct ItemDetailsView: View {
     private var statusBadge: some View {
         let colors = statusColors
         let tintOpacity = Self.statusTintOpacity(for: viewModel.item.status)
-        return HStack(spacing: Spacing.xxs) {
-            Image(systemName: statusIcon)
-                .font(Typography.captionMedium)
-                .foregroundStyle(colors.tint)
+        let icon = Image(systemName: statusIcon)
+            .font(Typography.captionMedium)
+            .foregroundStyle(colors.tint)
+            .accessibilityHidden(true)
+        let title = Text(viewModel.item.status.displayName)
+            .font(.system(size: statusTextSize, weight: .semibold))
+            .foregroundStyle(colors.text)
 
-            Text(viewModel.item.status.displayName)
-                .font(Typography.captionMedium)
-                .foregroundStyle(colors.text)
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.xxs) {
+                icon
+                title
+            }
+            .fixedSize()
+            .padding(.horizontal, Spacing.sm)
+
+            VStack(spacing: Spacing.xxs) {
+                icon
+                title
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, Spacing.sm)
         }
-        .padding(.horizontal, Spacing.sm)
         .padding(.vertical, Spacing.xxs)
         .background(colors.tint.opacity(tintOpacity), in: Capsule())
         .frame(maxWidth: .infinity)

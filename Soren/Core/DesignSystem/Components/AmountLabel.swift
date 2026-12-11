@@ -40,6 +40,10 @@ struct AmountLabel: View {
     let tint: Color?
     let cycleTint: Color?
     let normalized: Bool
+    @ScaledMetric(relativeTo: .largeTitle) private var detailAmountSize = 34.0
+    @ScaledMetric(relativeTo: .subheadline) private var detailPeriodSize = 17.0
+    @ScaledMetric(relativeTo: .caption) private var tierAmountSize = 16.0
+    @ScaledMetric(relativeTo: .caption2) private var tierPeriodSize = 13.0
 
     init(
         _ amount: Decimal,
@@ -60,23 +64,69 @@ struct AmountLabel: View {
     }
 
     var body: some View {
+        Group {
+            switch size {
+            case .detailHero:
+                adaptiveAmount(amountSize: detailAmountSize, periodSize: detailPeriodSize, alignment: .center)
+            case .tier:
+                adaptiveAmount(amountSize: tierAmountSize, periodSize: tierPeriodSize, alignment: .leading)
+            default:
+                compactAmount
+            }
+        }
+        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private var compactAmount: some View {
         HStack(alignment: .firstTextBaseline, spacing: Spacing.xxxs) {
-            Text(formattedAmount)
-                .font(size.font)
-                .foregroundStyle(tint ?? ColorTokens.textPrimary)
-                .contentTransition(.numericText(value: Double(truncating: amount as NSDecimalNumber)))
+            amountText(font: size.font)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
                 .allowsTightening(true)
 
-            if let cycle {
-                Text(cycle.label)
-                    .font(size.cycleFont)
-                    .foregroundStyle(cycleTint ?? ColorTokens.textTertiary)
-                    .accessibilityHidden(true)
+            periodText(font: size.cycleFont)
+        }
+    }
+
+    private func adaptiveAmount(amountSize: CGFloat, periodSize: CGFloat, alignment: HorizontalAlignment) -> some View {
+        let value = amountText(font: .system(size: amountSize, design: .monospaced)).fixedSize()
+        let period = periodText(font: .system(size: periodSize, weight: .medium))
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .firstTextBaseline, spacing: Spacing.xxxs) {
+                value
+                period
+            }
+            .fixedSize()
+
+            VStack(alignment: alignment, spacing: Spacing.xxxs) {
+                value
+                period.fixedSize()
+            }
+
+            VStack(alignment: alignment, spacing: Spacing.xxxs) {
+                ScrollView(.horizontal) {
+                    value
+                }
+                period
             }
         }
-        .accessibilityLabel(accessibilityLabel)
+    }
+
+    private func amountText(font: Font) -> some View {
+        Text(formattedAmount)
+            .font(font)
+            .foregroundStyle(tint ?? ColorTokens.textPrimary)
+            .contentTransition(.numericText(value: Double(truncating: amount as NSDecimalNumber)))
+    }
+
+    @ViewBuilder
+    private func periodText(font: Font) -> some View {
+        if let cycle {
+            Text(cycle.label)
+                .font(font)
+                .foregroundStyle(cycleTint ?? ColorTokens.textTertiary)
+                .accessibilityHidden(true)
+        }
     }
 
     private var accessibilityLabel: String {
@@ -128,22 +178,28 @@ extension AmountLabel {
         case medium
         /// 13pt — secondary amount, caption.
         case small
+        case detailHero
+        case tier
 
         var font: Font {
             switch self {
-            case .hero:  Typography.heroAmount
+            case .hero: Typography.heroAmount
             case .large: Typography.amountLarge
             case .medium: Typography.amountMedium
             case .small: Typography.amountSmall
+            case .detailHero: .system(size: 34, design: .monospaced)
+            case .tier: .system(size: 16, design: .monospaced)
             }
         }
 
-        var cycleFont: Font {
+        fileprivate var cycleFont: Font {
             switch self {
-            case .hero:  Typography.body
+            case .hero: Typography.body
             case .large: Typography.caption
             case .medium: Typography.caption
             case .small: Typography.footnote
+            case .detailHero: .system(size: 17, weight: .medium)
+            case .tier: .system(size: 13, weight: .medium)
             }
         }
     }

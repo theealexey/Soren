@@ -5,6 +5,7 @@ import SwiftUI
 /// Step 2 of Add Subscription: fill in details and save.
 /// Fields are pre-filled when a provider was selected in the picker.
 struct SubscriptionFormView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Bindable var viewModel: AddSubscriptionViewModel
     @State private var showSaveError = false
     @State private var showNotificationWarning = false
@@ -130,27 +131,20 @@ struct SubscriptionFormView: View {
     private var tierSection: some View {
         if !viewModel.availableTiers.isEmpty {
             Section("Тариф") {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: Spacing.sm) {
-                        ForEach(viewModel.availableTiers) { tier in
-                            Button {
-                                if viewModel.selectedTier?.id == tier.id {
-                                    viewModel.clearTier()
-                                } else {
-                                    viewModel.selectTier(tier)
-                                }
-                                HapticEngine.selection()
-                            } label: {
-                                TierChipView(
-                                    tier: tier,
-                                    pricingPresentation: viewModel.tierPricingPresentation(for: tier),
-                                    isSelected: viewModel.selectedTier?.id == tier.id
-                                )
+                Group {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(spacing: Spacing.xs) {
+                            tierButtons
+                        }
+                        .padding(.horizontal, Spacing.xxs)
+                    } else {
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: Spacing.sm) {
+                                tierButtons
                             }
-                            .buttonStyle(.plain)
+                            .padding(.horizontal, Spacing.xxs)
                         }
                     }
-                    .padding(.horizontal, Spacing.xxs)
                 }
                 .listRowInsets(EdgeInsets(
                     top: Spacing.xs,
@@ -159,6 +153,26 @@ struct SubscriptionFormView: View {
                     trailing: Spacing.xxs
                 ))
             }
+        }
+    }
+
+    private var tierButtons: some View {
+        ForEach(viewModel.availableTiers) { tier in
+            Button {
+                if viewModel.selectedTier?.id == tier.id {
+                    viewModel.clearTier()
+                } else {
+                    viewModel.selectTier(tier)
+                }
+                HapticEngine.selection()
+            } label: {
+                TierChipView(
+                    tier: tier,
+                    pricingPresentation: viewModel.tierPricingPresentation(for: tier),
+                    isSelected: viewModel.selectedTier?.id == tier.id
+                )
+            }
+            .buttonStyle(.plain)
         }
     }
 

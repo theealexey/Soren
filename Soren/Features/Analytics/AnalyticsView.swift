@@ -577,6 +577,9 @@ private struct AnalyticsSurface<Content: View>: View {
         VStack(alignment: .leading, spacing: 12) {
             if let title {
                 Text(title).font(.system(size: headingSize, weight: .semibold))
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .layoutPriority(1)
                     .foregroundStyle(SoftClubColor.textPrimary)
                     .accessibilityAddTraits(.isHeader)
             }
