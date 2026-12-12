@@ -25,7 +25,7 @@ struct SorenApp: App {
                             .buttonStyle(.borderedProminent)
                     }
                 } else if appState.preparationState == .storeUnavailable {
-                    StoreRecoveryView { appState.recoverWithReset() }
+                    storeRecoveryView
                 } else {
                     ProgressView()
                 }
@@ -59,5 +59,10 @@ struct SorenApp: App {
         .onChange(of: scenePhase) { _, phase in
             appState.sceneActivityChanged(isActive: phase == .active)
         }
+    }
+
+    private var storeRecoveryView: StoreRecoveryView {
+        let retry: (() -> Void)? = appState.canRetryStoreOpening ? { appState.retryStoreOpening() } : nil
+        return StoreRecoveryView(onRetry: retry)
     }
 }

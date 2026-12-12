@@ -5,7 +5,7 @@ import SwiftData
 
 /// Owns the SwiftData container, AppContainer, and appearance mode for the app lifetime.
 /// Separating this from `SorenApp` (a struct) allows mutating state after
-/// a user-initiated store recovery without needing to restart the process.
+/// a user-initiated startup retry without needing to restart the process.
 @Observable
 @MainActor
 final class AppState {
@@ -19,6 +19,7 @@ final class AppState {
     private let validate: (RepositoryContainer) throws -> Void
     private let makeAppContainer: (ModelContainer, RepositoryContainer) -> AppContainer
     private let migrationTimeZone: TimeZone
+    private var isPreparing = false
     private var sceneIsActive = false
     private let now: () -> Date
     private let runtimeTimeZone: () -> TimeZone
@@ -142,6 +143,10 @@ final class AppState {
 
     /// Retry retains both the opened store and the once-captured interpretation policy.
     func prepare() {
+        guard !isPreparing else { return }
+        isPreparing = true
+        defer { isPreparing = false }
+
         preparationState = .preparing
         preparationError = nil
         appContainer = nil
@@ -179,11 +184,16 @@ final class AppState {
         }
     }
 
-    /// Called only after the user confirms data reset in StoreRecoveryView.
-    func recoverWithReset() {
-        guard preparationState == .storeUnavailable else { return }
-        SorenModelContainer.deleteProductionStore()
-        modelContainer = nil
+    var canRetryStoreOpening: Bool {
+        #if DEBUG
+        // An unavailable preview store must never retry through the disk-backed opener.
+        guard !usesDebugScenario else { return false }
+        #endif
+        return preparationState == .storeUnavailable
+    }
+
+    func retryStoreOpening() {
+        guard canRetryStoreOpening else { return }
         prepare()
     }
 }

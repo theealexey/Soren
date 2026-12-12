@@ -26,7 +26,9 @@ struct CivilDateStartupTests {
             #expect(state.appContainer == nil)
             #expect(state.modelContainer === container)
             #expect(state.preparationError as? BillingCycleEncoder.DecodingError == .invalidCustomCycle("custom:0"))
-            state.recoverWithReset() // Blocked validation must not permit the store-reset path.
+            #expect(!state.canRetryStoreOpening)
+            state.retryStoreOpening()
+            #expect(state.preparationState == .civilDateBlocked)
             let stored = try ModelContext(container).fetch(FetchDescriptor<SDRecurringItem>())
             let preserved = try #require(stored.first)
             #expect(stored.count == 1)
@@ -136,6 +138,80 @@ struct CivilDateStartupTests {
     @Test func openingFailureRemainsSeparate() {
         let state = AppState(openStore: { throw CivilWiringFailure.opening }, interpretationTimeZone: .gmt)
         #expect(state.preparationState == .storeUnavailable)
+        #expect(state.modelContainer == nil)
+        #expect(state.appContainer == nil)
+    }
+
+    @Test func explicitRetryOpensExistingDiskStore() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let configuration = ModelConfiguration(
+            schema: SorenModelContainer.schema,
+            url: directory.appendingPathComponent("retry.store"),
+            cloudKitDatabase: .none
+        )
+        let original = try canonicalTestItem()
+        do {
+            let container = try ModelContainer(for: SorenModelContainer.schema, configurations: configuration)
+            try SwiftDataRecurringItemRepository(container: container).save(original)
+        }
+
+        let zone = try #require(TimeZone(identifier: "Europe/Stockholm"))
+        var opens = 0
+        var policies: [TimeZone] = []
+        let state = AppState(
+            openStore: {
+                opens += 1
+                if opens == 1 { throw CivilWiringFailure.opening }
+                return try ModelContainer(for: SorenModelContainer.schema, configurations: configuration)
+            },
+            interpretationTimeZone: zone,
+            bootstrap: { container, policy in
+                policies.append(policy)
+                try LegacyBillingDateProvenanceBootstrap().execute(container: container, interpretationTimeZone: policy)
+            }
+        )
+        #expect(state.preparationState == .storeUnavailable)
+        #expect(state.appContainer == nil)
+        #expect(policies.isEmpty)
+        #expect(state.canRetryStoreOpening)
+
+        state.retryStoreOpening()
+        #expect(state.preparationState == .ready)
+        #expect(state.preparationError == nil)
+        #expect(!state.canRetryStoreOpening)
+        #expect(policies == [zone])
+        let container = try #require(state.appContainer)
+        #expect(try container.repositories.recurringItems.fetchAll() == [original])
+
+        state.retryStoreOpening()
+        #expect(opens == 2)
+        #expect(state.appContainer === container)
+    }
+
+    @Test func repeatedOpeningFailureRejectsReentrantRetry() {
+        var opens = 0
+        weak var retryingState: AppState?
+        let state = AppState(openStore: {
+            opens += 1
+            if opens == 2 {
+                #expect(retryingState?.preparationState == .preparing)
+                #expect(retryingState?.canRetryStoreOpening == false)
+                retryingState?.retryStoreOpening()
+                retryingState?.prepare()
+            }
+            throw CivilWiringFailure.opening
+        })
+        retryingState = state
+
+        state.retryStoreOpening()
+
+        #expect(opens == 2)
+        #expect(state.preparationState == .storeUnavailable)
+        #expect(state.canRetryStoreOpening)
+        #expect(state.preparationError as? CivilWiringFailure == .opening)
         #expect(state.modelContainer == nil)
         #expect(state.appContainer == nil)
     }

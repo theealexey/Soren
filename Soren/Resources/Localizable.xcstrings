@@ -1,6 +1,30 @@
 {
   "sourceLanguage" : "ru",
   "strings" : {
+    "storeRecovery.openFailed.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to open the data store" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось открыть хранилище" } }
+      }
+    },
+    "storeRecovery.openFailed.message" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Try again. If the error persists, do not delete the app, as this may result in loss of local data." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Попробуйте ещё раз. Если ошибка повторится, не удаляйте приложение: это может привести к потере локальных данных." } }
+      }
+    },
+    "storeRecovery.debugScenarioFailed.title" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to start the test scenario." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось запустить тестовый сценарий." } }
+      }
+    },
+    "storeRecovery.debugScenarioFailed.message" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Relaunch the app with a valid test scenario configuration." } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Перезапустите приложение с корректной конфигурацией тестового сценария." } }
+      }
+    },
     "addSubscription.notificationWarning.title" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Subscription saved" } },
