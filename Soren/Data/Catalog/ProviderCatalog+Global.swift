@@ -258,6 +258,7 @@ extension ProviderCatalog {
               category: .aiTools, suggestedCurrencyCode: "USD", region: .global,
               tags: ["ai", "dev"],
               brandColorHex: "#000000", companyLogoFallbackDomain: "github.com",
+              logoPresentation: .appIcon,
               plans: [
                   // Copilot Pro+ ($39/mo) added 2025; annual Copilot Pro = $100/year
                   .init(id: "individual", name: "Pro", referenceAmount: 10, billingCycle: .monthly),

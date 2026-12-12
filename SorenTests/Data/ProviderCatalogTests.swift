@@ -367,19 +367,27 @@ struct ProviderLogoResolutionTests {
     @Test("Complete square artwork uses full-bleed presentation")
     func completeSquareArtworkUsesFullBleedPresentation() throws {
         let appIconIDs = [
-            "adobe_cc": ProviderLogoPresentation.adaptiveGlyph,
+            "adobe_cc": ProviderLogoPresentation.appIcon,
             "apple_music": .appIcon,
+            "apple_one": .appIcon,
             "claude_pro": .appIcon,
             "cursor": .appIcon,
+            "docplus": .appIcon,
             "figma": .appIcon,
+            "github_copilot": .appIcon,
+            "mail_cloud": .appIcon,
             "midjourney": .appIcon,
             "microsoft_365": .appIcon,
             "notion_ai": .appIcon,
+            "okko": .appIcon,
             "ozon_premium": .appIcon,
             "perplexity": .appIcon,
             "qobuz": .bakedTile,
+            "skillbox": .appIcon,
             "slack": .appIcon,
+            "sponsr": .appIcon,
             "telegram_premium": .appIcon,
+            "vk_play": .appIcon,
             "youtube_premium": .appIcon,
             "zoom": .appIcon,
         ]

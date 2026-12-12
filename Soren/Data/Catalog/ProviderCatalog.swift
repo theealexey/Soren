@@ -13,23 +13,14 @@ enum ProviderCatalog {
     ]
 
     private static let glyphArtworkProviderIDs: Set<String> = [
-        "adobe_cc",
-        "apple_one",
         "boosty",
-        "docplus",
         "donationalerts",
-        "github_copilot",
         "kindle_unlimited",
-        "mail_cloud",
         "meta_verified",
-        "okko",
         "onedrive",
         "premier",
         "sber_prime",
-        "skillbox",
-        "sponsr",
         "vk_music",
-        "vk_play",
         "yota",
     ]
 
