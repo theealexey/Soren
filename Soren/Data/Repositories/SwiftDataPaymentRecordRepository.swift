@@ -7,9 +7,13 @@ import SwiftData
 final class SwiftDataPaymentRecordRepository: PaymentRecordRepository {
 
     private let context: ModelContext
+    private let saveContext: (ModelContext) throws -> Void
 
-    init(context: ModelContext) {
+    init(container: ModelContainer, save: @escaping (ModelContext) throws -> Void = { try $0.save() }) {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
         self.context = context
+        self.saveContext = save
     }
 
     func fetchAll(for itemID: UUID) throws -> [PaymentRecord] {
@@ -24,7 +28,7 @@ final class SwiftDataPaymentRecordRepository: PaymentRecordRepository {
     func save(_ record: PaymentRecord) throws {
         let sd = PaymentRecordMapper.toSD(record)
         context.insert(sd)
-        try context.save()
+        try commit()
     }
 
     func delete(id: UUID) throws {
@@ -34,6 +38,14 @@ final class SwiftDataPaymentRecordRepository: PaymentRecordRepository {
         )
         guard let sd = try context.fetch(descriptor).first else { return }
         context.delete(sd)
-        try context.save()
+        try commit()
+    }
+
+    private func commit() throws {
+        do { try saveContext(context) }
+        catch {
+            context.rollback()
+            throw error
+        }
     }
 }

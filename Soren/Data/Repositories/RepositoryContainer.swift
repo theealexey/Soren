@@ -17,7 +17,7 @@ final class RepositoryContainer {
 
     init(context: ModelContext) {
         self.recurringItems = SwiftDataRecurringItemRepository(container: context.container)
-        self.paymentRecords = SwiftDataPaymentRecordRepository(context: context)
-        self.paymentMethods = SwiftDataPaymentMethodRepository(context: context)
+        self.paymentRecords = SwiftDataPaymentRecordRepository(container: context.container)
+        self.paymentMethods = SwiftDataPaymentMethodRepository(container: context.container)
     }
 }

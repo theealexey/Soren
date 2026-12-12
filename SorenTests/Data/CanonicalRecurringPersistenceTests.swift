@@ -427,6 +427,337 @@ private struct CanonicalDiskSnapshot: Equatable {
 }
 
 private enum CanonicalTestSaveFailure: Error { case failed }
+
+@MainActor
+struct PaymentRepositoryMutationIsolationTests {
+    @Test func unknownDefaultLeavesFlagsUntouchedAndDoesNotSave() throws {
+        let container = try SorenModelContainer.inMemory()
+        var saveCount = 0
+        let methods = SwiftDataPaymentMethodRepository(container: container) { context in
+            saveCount += 1
+            try context.save()
+        }
+        let original = makeMethod("A", isDefault: true)
+        let alternative = makeMethod("B")
+        try methods.save(original)
+        try methods.save(alternative)
+
+        let missingID = UUID()
+        let error = #expect(throws: RepositoryError.self) {
+            try methods.setDefault(id: missingID)
+        }
+        guard case .notFound(let actualID)? = error else {
+            Issue.record("Expected notFound for the missing payment method")
+            return
+        }
+        #expect(actualID == missingID)
+        #expect(saveCount == 2)
+        #expect(try methods.fetchAll() == [original, alternative])
+        #expect(try storedMethods(in: ModelContext(container)) == [original, alternative])
+
+        let later = makeMethod("C")
+        try methods.save(later)
+        #expect(try storedMethods(in: ModelContext(container)) == [original, alternative, later])
+    }
+
+    @Test func knownDefaultLeavesExactlyOneDefaultAndSavesOnce() throws {
+        let container = try SorenModelContainer.inMemory()
+        var saveCount = 0
+        let methods = SwiftDataPaymentMethodRepository(container: container) { context in
+            saveCount += 1
+            try context.save()
+        }
+        #expect(try methods.fetchDefault() == nil)
+        let original = makeMethod("B", isDefault: true)
+        let secondDefault = makeMethod("C", isDefault: true)
+        var target = makeMethod("A")
+        try methods.save(original)
+        try methods.save(secondDefault)
+        try methods.save(target)
+
+        try methods.setDefault(id: target.id)
+        target.isDefault = true
+        #expect(saveCount == 4)
+        #expect(try methods.fetchDefault() == target)
+        #expect(try methods.fetchAll().map(\.title) == ["A", "B", "C"])
+        #expect(try storedMethods(in: ModelContext(container)).filter(\.isDefault) == [target])
+
+        try methods.delete(id: UUID())
+        #expect(saveCount == 4)
+    }
+
+    enum MethodMutation: CaseIterable {
+        case insert, delete, switchDefault
+    }
+
+    @Test(arguments: MethodMutation.allCases)
+    func failedMethodMutationDoesNotLeak(_ mutation: MethodMutation) throws {
+        let container = try SorenModelContainer.inMemory()
+        var failSave = false
+        var attemptedContext: ModelContext?
+        let methods = SwiftDataPaymentMethodRepository(container: container) { context in
+            attemptedContext = context
+            if failSave { throw CanonicalTestSaveFailure.failed }
+            try context.save()
+        }
+        let original = makeMethod("A", isDefault: true)
+        let alternative = makeMethod("B")
+        try methods.save(original)
+        try methods.save(alternative)
+
+        failSave = true
+        #expect(throws: CanonicalTestSaveFailure.failed) {
+            switch mutation {
+            case .insert: try methods.save(makeMethod("Failed"))
+            case .delete: try methods.delete(id: original.id)
+            case .switchDefault: try methods.setDefault(id: alternative.id)
+            }
+        }
+        #expect(try #require(attemptedContext).hasChanges == false)
+        #expect(try methods.fetchAll() == [original, alternative])
+        #expect(try storedMethods(in: ModelContext(container)) == [original, alternative])
+
+        failSave = false
+        let later = makeMethod("C")
+        try methods.save(later)
+        #expect(try storedMethods(in: ModelContext(container)) == [original, alternative, later])
+    }
+
+    @Test(arguments: [false, true])
+    func failedRecordMutationDoesNotLeak(delete: Bool) throws {
+        let container = try SorenModelContainer.inMemory()
+        var failSave = false
+        var attemptedContext: ModelContext?
+        let records = SwiftDataPaymentRecordRepository(container: container) { context in
+            attemptedContext = context
+            if failSave { throw CanonicalTestSaveFailure.failed }
+            try context.save()
+        }
+        let itemID = UUID()
+        let original = makeRecord(itemID, offset: 1)
+        try records.save(original)
+
+        failSave = true
+        #expect(throws: CanonicalTestSaveFailure.failed) {
+            if delete {
+                try records.delete(id: original.id)
+            } else {
+                try records.save(makeRecord(itemID, offset: 2))
+            }
+        }
+        #expect(try #require(attemptedContext).hasChanges == false)
+        #expect(try records.fetchAll(for: itemID) == [original])
+        #expect(try storedRecords(in: ModelContext(container)) == [original])
+
+        failSave = false
+        let later = makeRecord(itemID, offset: 3)
+        try records.save(later)
+        #expect(try storedRecords(in: ModelContext(container)) == [later, original])
+    }
+
+    @Test func methodSaveDoesNotCommitPendingRecord() throws {
+        let container = try SorenModelContainer.inMemory()
+        let methods = SwiftDataPaymentMethodRepository(container: container)
+        let method = makeMethod("Card")
+        let record = makeRecord(UUID())
+        let records = SwiftDataPaymentRecordRepository(container: container) { context in
+            try methods.save(method)
+            #expect(context.hasChanges)
+            #expect(try self.storedRecords(in: ModelContext(container)).isEmpty)
+            throw CanonicalTestSaveFailure.failed
+        }
+
+        #expect(throws: CanonicalTestSaveFailure.failed) { try records.save(record) }
+        #expect(try storedMethods(in: ModelContext(container)) == [method])
+        #expect(try storedRecords(in: ModelContext(container)).isEmpty)
+    }
+
+    @Test func recordSaveDoesNotCommitPendingMethod() throws {
+        let container = try SorenModelContainer.inMemory()
+        let records = SwiftDataPaymentRecordRepository(container: container)
+        let record = makeRecord(UUID())
+        let methods = SwiftDataPaymentMethodRepository(container: container) { context in
+            try records.save(record)
+            #expect(context.hasChanges)
+            #expect(try self.storedMethods(in: ModelContext(container)).isEmpty)
+            throw CanonicalTestSaveFailure.failed
+        }
+
+        #expect(throws: CanonicalTestSaveFailure.failed) { try methods.save(makeMethod("Card")) }
+        #expect(try storedMethods(in: ModelContext(container)).isEmpty)
+        #expect(try storedRecords(in: ModelContext(container)) == [record])
+    }
+
+    @Test func paymentCommitsAndRollbacksLeaveMainContextAlone() throws {
+        let container = try SorenModelContainer.inMemory()
+        let main = container.mainContext
+        main.autosaveEnabled = false
+        let pending = PaymentMethodMapper.toSD(makeMethod("Pending main change"))
+        main.insert(pending)
+        let method = makeMethod("Saved")
+        let record = makeRecord(UUID())
+        var failSave = true
+        let save: (ModelContext) throws -> Void = { context in
+            #expect(context !== main)
+            #expect(context.autosaveEnabled == false)
+            if failSave { throw CanonicalTestSaveFailure.failed }
+            try context.save()
+        }
+        let methods = SwiftDataPaymentMethodRepository(container: container, save: save)
+        let records = SwiftDataPaymentRecordRepository(container: container, save: save)
+
+        #expect(throws: CanonicalTestSaveFailure.failed) { try methods.save(method) }
+        #expect(main.hasChanges && main.insertedModelsArray.contains { $0 === pending })
+        #expect(throws: CanonicalTestSaveFailure.failed) { try records.save(record) }
+        #expect(main.hasChanges && main.insertedModelsArray.contains { $0 === pending })
+
+        failSave = false
+        try methods.save(method)
+        #expect(main.hasChanges && main.insertedModelsArray.contains { $0 === pending })
+        try records.save(record)
+        #expect(main.hasChanges && main.insertedModelsArray.contains { $0 === pending })
+        #expect(try storedMethods(in: ModelContext(container)) == [method])
+        #expect(try storedRecords(in: ModelContext(container)) == [record])
+        main.rollback()
+    }
+
+    @Test func longLivedRepositoriesReadExternalCommits() throws {
+        let container = try SorenModelContainer.inMemory()
+        let repositories = RepositoryContainer(context: container.mainContext)
+        let methods = repositories.paymentMethods
+        let records = repositories.paymentRecords
+        var originalMethod = makeMethod("Original", isDefault: true)
+        var originalRecord = makeRecord(UUID(), offset: 1)
+        try methods.save(originalMethod)
+        try records.save(originalRecord)
+        #expect(try methods.fetchAll() == [originalMethod])
+        #expect(try records.fetchAll(for: originalRecord.recurringItemID) == [originalRecord])
+
+        let writer = ModelContext(container)
+        writer.autosaveEnabled = false
+        let methodRow = try #require(writer.fetch(FetchDescriptor<SDPaymentMethod>()).first)
+        let recordRow = try #require(writer.fetch(FetchDescriptor<SDPaymentRecord>()).first)
+        originalMethod.title = "Updated elsewhere"
+        originalMethod.isDefault = false
+        originalRecord.amount = Decimal(211) / 100
+        methodRow.title = originalMethod.title
+        methodRow.isDefault = originalMethod.isDefault
+        recordRow.amountValue = originalRecord.amount
+        let otherMethod = makeMethod("New default", isDefault: true)
+        let otherRecord = makeRecord(originalRecord.recurringItemID, offset: 2)
+        writer.insert(PaymentMethodMapper.toSD(otherMethod))
+        writer.insert(PaymentRecordMapper.toSD(otherRecord))
+        try writer.save()
+
+        #expect(try methods.fetchAll() == [otherMethod, originalMethod])
+        #expect(try methods.fetchDefault() == otherMethod)
+        #expect(try records.fetchAll(for: originalRecord.recurringItemID) == [otherRecord, originalRecord])
+
+        writer.delete(methodRow)
+        writer.delete(recordRow)
+        try writer.save()
+        #expect(try methods.fetchAll() == [otherMethod])
+        #expect(try records.fetchAll(for: originalRecord.recurringItemID) == [otherRecord])
+    }
+
+    @Test func diskReopenPreservesCRUDAndExplicitRelationship() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("payment-isolation-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("payments.store")
+        var item = try canonicalTestItem()
+        let method = makeMethod("Card", isDefault: true)
+        item.paymentMethodID = method.id
+        let linked = makeRecord(item.id, offset: 1, methodID: method.id)
+        let scalarOnly = makeRecord(item.id, offset: 2, methodID: method.id)
+        let deleted = makeRecord(item.id, offset: 3)
+        let other = makeRecord(UUID(), offset: 4)
+
+        try autoreleasepool {
+            let container = try diskContainer(at: url)
+            let repositories = RepositoryContainer(context: container.mainContext)
+            let methods = repositories.paymentMethods
+            let records = repositories.paymentRecords
+            try methods.save(method)
+            let removedMethod = makeMethod("To remove")
+            try methods.save(removedMethod)
+            try methods.delete(id: removedMethod.id)
+            try repositories.recurringItems.save(item)
+            try records.save(scalarOnly)
+            try records.save(other)
+            try records.save(deleted)
+            try records.delete(id: deleted.id)
+            try records.delete(id: deleted.id)
+
+            let writer = ModelContext(container)
+            writer.autosaveEnabled = false
+            let itemRow = try #require(writer.fetch(FetchDescriptor<SDRecurringItem>()).first)
+            let linkedRow = PaymentRecordMapper.toSD(linked)
+            writer.insert(linkedRow)
+            linkedRow.item = itemRow
+            try writer.save()
+        }
+
+        try autoreleasepool {
+            let container = try diskContainer(at: url)
+            let repositories = RepositoryContainer(context: container.mainContext)
+            #expect(try repositories.paymentMethods.fetchAll() == [method])
+            #expect(try repositories.paymentMethods.fetchDefault() == method)
+            #expect(try repositories.recurringItems.fetch(id: item.id) == item)
+            #expect(try repositories.paymentRecords.fetchAll(for: item.id) == [scalarOnly, linked])
+            #expect(try repositories.paymentRecords.fetchAll(for: other.recurringItemID) == [other])
+            let reader = ModelContext(container)
+            let row = try #require(reader.fetch(FetchDescriptor<SDRecurringItem>()).first)
+            let payment = try #require(row.payments.first)
+            #expect(row.payments.map(\.id) == [linked.id])
+            #expect(payment.item?.id == item.id)
+            let rows = try reader.fetch(FetchDescriptor<SDPaymentRecord>())
+            let unlinked = try #require(rows.first { $0.id == scalarOnly.id })
+            #expect(unlinked.item == nil)
+            try repositories.recurringItems.delete(id: item.id)
+        }
+
+        try autoreleasepool {
+            let container = try diskContainer(at: url)
+            let repositories = RepositoryContainer(context: container.mainContext)
+            #expect(try repositories.recurringItems.fetch(id: item.id) == nil)
+            #expect(try repositories.paymentRecords.fetchAll(for: item.id) == [scalarOnly])
+            #expect(try repositories.paymentRecords.fetchAll(for: other.recurringItemID) == [other])
+            #expect(try repositories.paymentMethods.fetchAll() == [method])
+        }
+    }
+
+    private func makeMethod(_ title: String, isDefault: Bool = false) -> PaymentMethod {
+        PaymentMethod(title: title, type: .bankCard, maskedIdentifier: "4242", isDefault: isDefault)
+    }
+
+    private func makeRecord(_ itemID: UUID, offset: Int = 0, methodID: UUID? = nil) -> PaymentRecord {
+        PaymentRecord(
+            recurringItemID: itemID,
+            amount: Decimal(12999) / 100,
+            currencyCode: "RUB",
+            paymentDate: Date(timeIntervalSinceReferenceDate: TimeInterval(offset)),
+            status: .manual,
+            paymentMethodID: methodID
+        )
+    }
+
+    private func storedMethods(in context: ModelContext) throws -> [PaymentMethod] {
+        try context.fetch(FetchDescriptor<SDPaymentMethod>(sortBy: [SortDescriptor(\.title)]))
+            .map(PaymentMethodMapper.toDomain)
+    }
+
+    private func storedRecords(in context: ModelContext) throws -> [PaymentRecord] {
+        try context.fetch(FetchDescriptor<SDPaymentRecord>(sortBy: [SortDescriptor(\.paymentDate, order: .reverse)]))
+            .map(PaymentRecordMapper.toDomain)
+    }
+
+    private func diskContainer(at url: URL) throws -> ModelContainer {
+        let schema = SorenModelContainer.schema
+        let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+        return try ModelContainer(for: schema, configurations: configuration)
+    }
+}
 private final class CanonicalFixtureMarker: NSObject { }
 
 @MainActor

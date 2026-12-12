@@ -7,9 +7,18 @@ import SwiftData
 final class SwiftDataPaymentMethodRepository: PaymentMethodRepository {
 
     private let context: ModelContext
+    private let saveContext: (ModelContext) throws -> Void
 
-    init(context: ModelContext) {
+    init(container: ModelContainer, save: @escaping (ModelContext) throws -> Void = { try $0.save() }) {
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
         self.context = context
+        self.saveContext = save
+    }
+
+    /// The caller's context only supplies the container.
+    convenience init(context: ModelContext) {
+        self.init(container: context.container)
     }
 
     func fetchAll() throws -> [PaymentMethod] {
@@ -29,7 +38,7 @@ final class SwiftDataPaymentMethodRepository: PaymentMethodRepository {
     func save(_ method: PaymentMethod) throws {
         let sd = PaymentMethodMapper.toSD(method)
         context.insert(sd)
-        try context.save()
+        try commit()
     }
 
     func delete(id: UUID) throws {
@@ -39,20 +48,27 @@ final class SwiftDataPaymentMethodRepository: PaymentMethodRepository {
         )
         guard let sd = try context.fetch(descriptor).first else { return }
         context.delete(sd)
-        try context.save()
+        try commit()
     }
 
     func setDefault(id: UUID) throws {
-        // Clear existing default
         let allDescriptor = FetchDescriptor<SDPaymentMethod>()
         let all = try context.fetch(allDescriptor)
-        all.forEach { $0.isDefault = false }
-
-        // Set new default
         guard let target = all.first(where: { $0.id == id }) else {
             throw RepositoryError.notFound(id)
         }
+        for method in all where method.isDefault && method.id != id {
+            method.isDefault = false
+        }
         target.isDefault = true
-        try context.save()
+        try commit()
+    }
+
+    private func commit() throws {
+        do { try saveContext(context) }
+        catch {
+            context.rollback()
+            throw error
+        }
     }
 }
