@@ -1,6 +1,133 @@
 import Foundation
+import SwiftUI
 import Testing
+import UIKit
+import Vision
+import XCTest
 @testable import Soren
+
+final class AnalyticsNativePresentationTests: XCTestCase {
+    @MainActor
+    func testCategoryLabelsAtSupportedWidths() throws {
+        let categories = ItemCategory.allCases.enumerated().map { index, category in
+            CategorySpend(category: category, monthlyTotal: [199, 7890.08, 9876543.21][index % 3],
+                          itemCount: 1, proportion: Double(index + 1) / 18)
+        }
+        for width in [CGFloat(375), 402] {
+            for size: DynamicTypeSize in [.large, .accessibility2] {
+                let view = AnalyticsCategoryBreakdown(categories: categories, currency: "RUB")
+                    .frame(width: width)
+                    .background(SoftClubColor.canvas)
+                    .environment(\.dynamicTypeSize, size)
+                    .environment(\.colorScheme, nativeColorScheme)
+                let renderer = ImageRenderer(content: view)
+                renderer.scale = 2
+                let image = try XCTUnwrap(renderer.uiImage)
+                XCTAssertEqual(image.size.width, width)
+                XCTAssertGreaterThan(image.size.height, 18 * 20)
+                attach(image, name: "categories-\(Int(width))-\(size)")
+            }
+        }
+    }
+
+    @MainActor
+    func testForecastCardAtSimulatorWidth() async throws {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let width = scene.coordinateSpace.bounds.width
+        let calendar = BillingCivilDay.calendar
+        let start = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 1)))
+        let ordinary = try XCTUnwrap(Decimal(string: "7890.07697"))
+        let scenarios: [(String, [Decimal], DynamicTypeSize, Bool)] = [
+            ("full", Array(repeating: 797, count: 6), .large, false),
+            ("ordinary-collapsed", Array(repeating: ordinary, count: 6), .large, true),
+            ("compact", [3_703_703.67, 6_172_839.45, 4_938_271.56, 4_938_271.56, 4_938_271.56, 6_172_839.45],
+             .large, true),
+            ("ax2", Array(repeating: ordinary, count: 6), .accessibility2, false),
+        ]
+        for (name, totals, size, hasDisclosure) in scenarios {
+            let projections = try totals.enumerated().map { index, amount in
+                MonthlyProjection(month: try XCTUnwrap(calendar.date(byAdding: .month, value: index, to: start)),
+                                  total: amount)
+            }
+            let ready = XCTestExpectation(description: "Forecast \(name) laid out at \(Int(width)) pt")
+            var height: CGFloat = 0
+            var didResolve = false
+            let card = AnalyticsForecastCard(projections: projections, currency: "RUB")
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { newHeight in
+                    height = newHeight
+                    let isReady = size.isAccessibilitySize ? newHeight > 0
+                        : hasDisclosure ? (290..<350).contains(newHeight) : (240..<280).contains(newHeight)
+                    if !didResolve && isReady {
+                        didResolve = true
+                        ready.fulfill()
+                    }
+                }
+            let host = UIHostingController(rootView: VStack(spacing: 0) {
+                card
+                Spacer(minLength: 0)
+            }
+            .background(SoftClubColor.canvas)
+            .environment(\.dynamicTypeSize, size)
+            .environment(\.colorScheme, nativeColorScheme)
+            .ignoresSafeArea())
+            let previousWindow = scene.keyWindow
+            let window = UIWindow(windowScene: scene)
+            window.frame = CGRect(x: 0, y: 0, width: width, height: 1100)
+            window.rootViewController = host
+            window.makeKeyAndVisible()
+            defer {
+                window.isHidden = true
+                previousWindow?.makeKey()
+            }
+            let result = await XCTWaiter.fulfillment(of: [ready], timeout: 5)
+            XCTAssertEqual(result, .completed, "\(name) height = \(height)")
+            guard height > 0 else { continue }
+            let imageSize = CGSize(width: width, height: ceil(height))
+            let image = UIGraphicsImageRenderer(size: imageSize).image { _ in
+                host.view.drawHierarchy(in: host.view.bounds, afterScreenUpdates: true)
+            }
+            attach(image, name: "forecast-\(Int(width))-\(name)")
+            let text = try recognizedText(in: image)
+            XCTAssertEqual(text.contains(normalized(String(localized: "analytics.forecast.byMonth"))),
+                           hasDisclosure, name)
+            let firstTotal = try XCTUnwrap(totals.first)
+            if hasDisclosure {
+                let compactLabels = totals.compactMap { AnalyticsPresentation.compactForecastAmount($0) }
+                XCTAssertTrue(compactLabels.contains { text.contains(normalized($0)) }, "\(name): \(text)")
+                for total in Set(totals) {
+                    let full = normalized(AnalyticsPresentation.forecastAmount(total, currency: "RUB"))
+                    XCTAssertFalse(text.contains(full), "\(name) should start collapsed")
+                }
+            } else {
+                let full = normalized(AnalyticsPresentation.forecastAmount(firstTotal, currency: "RUB"))
+                XCTAssertEqual(text.components(separatedBy: full).count - 1, projections.count, name)
+            }
+        }
+    }
+
+    private var nativeColorScheme: ColorScheme {
+        PresentationLocale.current.language.languageCode?.identifier == "ru" ? .light : .dark
+    }
+
+    private func recognizedText(in image: UIImage) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = [PresentationLocale.current.identifier.replacingOccurrences(of: "_", with: "-")]
+        try VNImageRequestHandler(cgImage: XCTUnwrap(image.cgImage)).perform([request])
+        return normalized((request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " "))
+    }
+
+    private func normalized(_ text: String) -> String {
+        text.lowercased().filter { !$0.isWhitespace }
+    }
+
+    private func attach(_ image: UIImage, name: String) {
+        let attachment = XCTAttachment(image: image)
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
 
 @Suite("Analytics currency aggregation")
 @MainActor
@@ -25,6 +152,59 @@ struct AnalyticsCurrencyAggregationTests {
         let locale = Locale(identifier: localeID)
         #expect(AnalyticsPresentation.forecastAmount(tiny, currency: "JPY", locale: locale)
             != AnalyticsPresentation.forecastAmount(0, currency: "JPY", locale: locale))
+    }
+
+    @Test("Forecast uses currency minor units and compact labels keep zero distinct", arguments: ["ru_RU", "en_US"])
+    func forecastCurrencyAndCompactLabels(localeID: String) throws {
+        let locale = Locale(identifier: localeID)
+        let precise = try #require(Decimal(string: "7890.07697"))
+        let display = AnalyticsPresentation.forecastAmount(precise, currency: "RUB", locale: locale)
+        let rubles = Decimal.FormatStyle.Currency(code: "RUB", locale: locale)
+        #expect(try rubles.parseStrategy.parse(display) == Decimal(string: "7890.08"))
+        let half = try #require(Decimal(string: "12.5"))
+        let yen = Decimal.FormatStyle.Currency(code: "JPY", locale: locale)
+        let wholeYen = AnalyticsPresentation.forecastAmount(half, currency: "JPY", locale: locale)
+        #expect(try yen.parseStrategy.parse(wholeYen) == 13)
+
+        let compact = try #require(AnalyticsPresentation.compactForecastAmount(precise, locale: locale))
+        #expect(compact.contains(localeID == "ru_RU" ? "тыс." : "K"))
+        #expect(compact.count < display.count)
+        #expect(AnalyticsPresentation.compactForecastAmount(0, locale: locale) == "0")
+        let tiny = try #require(Decimal(string: "0.0000000000000000000000001"))
+        let compactTiny = try #require(AnalyticsPresentation.compactForecastAmount(tiny, locale: locale))
+        #expect(compactTiny != "0")
+    }
+
+    @Test("Forecast selects one format from measured plot, adjacent labels and edge bounds")
+    func forecastPlotChoosesFullOrCompact() {
+        #expect(forecastMode(full: [42, 42, 42, 42, 42, 42]) == .full)
+        #expect(forecastMode(full: [38, 38, 54, 54, 38, 38]) == .compact)
+        #expect(forecastMode(full: [56, 20, 20, 20, 20, 20]) == .full)
+        #expect(forecastMode(full: [57, 20, 20, 20, 20, 20]) == .compact)
+        #expect(forecastMode(full: [20, 20, 20, 20, 20, 56]) == .compact)
+        #expect(forecastMode(full: [42, 42, 42, 42, 42, 42], monthWidth: 20,
+                             centers: [28, 83, 109, 193, 248, 303]) == .compact)
+    }
+
+    @Test("Forecast uses the exact list for unsafe month labels, compact labels or vertical clearance")
+    func forecastPlotUsesListWhenLabelsCannotFit() {
+        let longValues: [CGFloat] = [80, 80, 80, 80, 80, 80]
+        #expect(forecastMode(full: longValues, monthWidth: 56) == .list)
+        #expect(forecastMode(full: longValues, barTop: 26) == .list)
+        #expect(forecastMode(full: longValues, compactWidth: 55) == .list)
+        #expect(forecastMode(full: longValues, compactWidth: nil) == .list)
+        #expect(forecastMode(full: longValues, centers: [28, 83]) == .list)
+    }
+
+    private func forecastMode(full: [CGFloat], monthWidth: CGFloat = 38, compactWidth: CGFloat? = 22,
+                              barTop: CGFloat = 52, centers: [CGFloat] = [28, 83, 138, 193, 248, 303])
+        -> AnalyticsPresentation.ForecastLabelMode {
+        let labels = zip(centers, full).map { x, fullWidth in
+            AnalyticsPresentation.ForecastLabelMetrics(barTop: CGPoint(x: x, y: barTop), monthWidth: monthWidth,
+                                                       fullWidth: fullWidth, compactWidth: compactWidth)
+        }
+        return AnalyticsPresentation.forecastLabelMode(in: CGRect(x: 0, y: 12, width: 330, height: 140), labels: labels,
+                                                       valueHeight: 12, clearance: 4)
     }
 
     @Test("All normalized screen consumers share the same annual basis", arguments: [
@@ -1028,6 +1208,23 @@ extension AnalyticsCurrencyAggregationTests {
                                   getForecast: GetAnalyticsForecast(repository: repository),
                                   preferences: preferences, exchangeRateProvider: provider,
                                   now: { instant }, timeZone: { zone })
+    }
+
+    @Test("Forecast presentation retains six equal Decimals and real zero months", arguments: [false, true])
+    func forecastPresentationRetainsMonthlyAmounts(annual: Bool) throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let amount = try #require(Decimal(string: "7890.07697"))
+        let subscription = try scheduledItem(cycle: annual ? .annual : .monthly, amount: amount)
+        let vm = try scheduledViewModel(ForecastRepository([subscription]), preferences: fixture.repository,
+                                         today: civil())
+        vm.load()
+        #expect(vm.error == nil)
+        let projections = vm.screenState.monthlyProjections
+        let expected = annual ? [amount, 0, 0, 0, 0, 0] : Array(repeating: amount, count: 6)
+        #expect(projections.map(\.total) == expected)
+        #expect(projections.map(\.total) == vm.screenState.forecastMonths.compactMap(\.completeTotal))
+        #expect(Set(projections.map(\.month)).count == 6)
     }
 
     @Test("Quarterly forecast uses monetary occurrences, not monthly equivalents")

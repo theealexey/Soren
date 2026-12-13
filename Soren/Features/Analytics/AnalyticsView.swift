@@ -1,5 +1,6 @@
 import Charts
 import SwiftUI
+import UIKit
 
 // MARK: - Analytics View
 
@@ -313,12 +314,13 @@ struct AnalyticsView: View {
 
     // MARK: - 2. Spending Forecast
 
+    @ViewBuilder
     private func forecastSection(_ state: AnalyticsScreenState) -> some View {
-        AnalyticsSurface(title: String(localized: "Прогноз на 6 месяцев")) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("overview.monthlyPlan.scheduled")
-                    .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
-                if state.monthlyProjections.isEmpty {
+        if state.monthlyProjections.isEmpty {
+            AnalyticsSurface(title: String(localized: "Прогноз на 6 месяцев")) {
+                VStack(alignment: .leading, spacing: Spacing.sm) {
+                    Text("overview.monthlyPlan.scheduled")
+                        .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
                     if state.forecastMonths.contains(where: {
                         $0.schedule.monetaryCompleteness == .unavailable
                     }) {
@@ -329,121 +331,18 @@ struct AnalyticsView: View {
                     if let incomplete = state.forecastMonths.first(where: { !$0.aggregation.isComplete }) {
                         aggregationStatus(incomplete.aggregation)
                     }
-                } else if dynamicTypeSize.isAccessibilitySize {
-                    ForEach(state.monthlyProjections) { projection in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(projection.shortLabel).font(.headline)
-                            Text(
-                                AnalyticsPresentation.forecastAmount(
-                                    projection.total, currency: state.defaultCurrency)
-                            )
-                            .font(.body).monospacedDigit()
-                        }
-                        .accessibilityElement(children: .combine)
-                    }
-                } else {
-                    Chart(state.monthlyProjections) { proj in
-                        BarMark(
-                            x: .value(String(localized: "Месяц"), proj.shortLabel),
-                            y: .value(String(localized: "Сумма"), proj.doubleTotal)
-                        )
-                        .foregroundStyle(ColorTokens.accent.gradient)
-                        .cornerRadius(6)
-                        .annotation(position: .top, alignment: .center) {
-                            if proj.doubleTotal > 0 {
-                                Text(
-                                    AnalyticsPresentation.forecastAmount(proj.total, currency: state.defaultCurrency)
-                                )
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(SoftClubColor.textSecondary)
-                            }
-                        }
-                    }
-                    .chartYAxis(.hidden)
-                    .chartXAxis {
-                        AxisMarks { _ in
-                            AxisValueLabel()
-                                .font(.system(size: 12))
-                                .foregroundStyle(ColorTokens.textSecondary)
-                        }
-                    }
-                    .frame(height: 168)
-                    .padding(.top, Spacing.xs)
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(Text("Прогноз на 6 месяцев"))
-                    .accessibilityValue(
-                        state.monthlyProjections.map {
-                            $0.shortLabel + ": "
-                                + AnalyticsPresentation.forecastAmount($0.total, currency: state.defaultCurrency)
-                        }.joined(separator: "; "))
                 }
             }
+            .padding(.horizontal, Spacing.lg)
+        } else {
+            AnalyticsForecastCard(projections: state.monthlyProjections, currency: state.defaultCurrency)
         }
-        .padding(.horizontal, 20)
     }
 
     // MARK: - 3. Category Breakdown
 
     private func categorySection(_ state: AnalyticsScreenState) -> some View {
-        AnalyticsSurface(title: String(localized: "По категориям")) {
-            VStack(spacing: Spacing.sm) {
-                ForEach(state.categoryBreakdown) { spend in
-                    categoryRow(spend, currency: state.defaultCurrency)
-                }
-            }
-        }
-        .padding(.horizontal, 20)
-    }
-
-    private func categoryRow(
-        _ spend: CategorySpend,
-        currency: String
-    ) -> some View {
-        Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 10) {
-                    Text(spend.category.displayName).font(.body)
-                    categoryAmount(spend, currency: currency)
-                    categoryTrack(spend)
-                }
-            } else {
-                HStack(spacing: 12) {
-                    Image(systemName: spend.category.systemIconName)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    Text(spend.category.displayName)
-                        .font(.body)
-                        .frame(minWidth: 70, alignment: .leading)
-                    categoryTrack(spend)
-                    categoryAmount(spend, currency: currency)
-                        .frame(minWidth: 70, alignment: .trailing)
-                }
-            }
-        }
-        .foregroundStyle(SoftClubColor.textPrimary)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func categoryAmount(_ spend: CategorySpend, currency: String) -> some View {
-        Text(NormalizedMoneyFormatter.string(amount: spend.monthlyTotal, currencyCode: currency))
-            .font(.subheadline).monospacedDigit()
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private func categoryTrack(_ spend: CategorySpend) -> some View {
-        GeometryReader { proxy in
-            ZStack(alignment: .leading) {
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(SoftClubColor.icyPrimary.opacity(0.12))
-                RoundedRectangle(cornerRadius: 3)
-                    .fill(ColorTokens.accent.gradient)
-                    .frame(width: proxy.size.width * spend.proportion)
-            }
-        }
-        .frame(height: 6)
-        .accessibilityHidden(true)
+        AnalyticsCategoryBreakdown(categories: state.categoryBreakdown, currency: state.defaultCurrency)
     }
 
     // MARK: - 4. Top Subscriptions
@@ -566,6 +465,264 @@ struct AnalyticsView: View {
 
 // MARK: - Analytics-local surfaces and rows
 
+struct AnalyticsCategoryBreakdown: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let categories: [CategorySpend]
+    let currency: String
+
+    var body: some View {
+        AnalyticsSurface(title: String(localized: "По категориям")) {
+            VStack(spacing: Spacing.sm) {
+                ForEach(categories) { spend in
+                    categoryRow(spend)
+                        .accessibilityElement(children: .combine)
+                }
+            }
+            .foregroundStyle(SoftClubColor.textPrimary)
+        }
+        .padding(.horizontal, Spacing.lg)
+    }
+
+    private func categoryRow(_ spend: CategorySpend) -> some View {
+        let name = Text(verbatim: spend.category.displayName).font(.body)
+        let amount = Text(verbatim: NormalizedMoneyFormatter.string(amount: spend.monthlyTotal, currencyCode: currency))
+            .font(.subheadline).monospacedDigit().multilineTextAlignment(.trailing)
+        return VStack(spacing: Spacing.xs) {
+            ViewThatFits(in: .horizontal) {
+                if !dynamicTypeSize.isAccessibilitySize {
+                    HStack(spacing: 0) {
+                        HStack(spacing: Spacing.sm) {
+                            categoryIcon(spend.category)
+                            name.fixedSize()
+                        }
+                        Spacer(minLength: Spacing.sm)
+                        amount.fixedSize()
+                    }
+                }
+                VStack(spacing: Spacing.xxs) {
+                    HStack(alignment: .firstTextBaseline, spacing: Spacing.sm) {
+                        categoryIcon(spend.category)
+                        name.fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    amount.fixedSize(horizontal: false, vertical: true)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                }
+            }
+            categoryTrack(spend)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func categoryIcon(_ category: ItemCategory) -> some View {
+        Image(systemName: category.systemIconName)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundStyle(SoftClubColor.textSecondary)
+            .frame(width: 20)
+            .accessibilityHidden(true)
+    }
+
+    private func categoryTrack(_ spend: CategorySpend) -> some View {
+        GeometryReader { proxy in
+            ZStack(alignment: .leading) {
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(SoftClubColor.icyPrimary.opacity(0.12))
+                RoundedRectangle(cornerRadius: 3)
+                    .fill(ColorTokens.accent.gradient)
+                    .frame(width: proxy.size.width * spend.proportion)
+            }
+        }
+        .frame(height: 6)
+        .accessibilityHidden(true)
+    }
+}
+
+struct AnalyticsForecastCard: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    let projections: [MonthlyProjection]
+    let currency: String
+
+    var body: some View {
+        AnalyticsSurface(title: String(localized: "Прогноз на 6 месяцев")) {
+            if dynamicTypeSize.isAccessibilitySize {
+                Text("overview.monthlyPlan.scheduled")
+                    .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
+                AnalyticsForecastMonths(projections: projections, currency: currency)
+            } else {
+                AnalyticsForecastChart(projections: projections, currency: currency)
+            }
+        }
+        .padding(.horizontal, Spacing.lg)
+    }
+}
+
+private struct AnalyticsForecastMonths: View {
+    let projections: [MonthlyProjection]
+    let currency: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            ForEach(projections) { projection in
+                let month = Text(verbatim: projection.shortLabel).font(.headline)
+                let amount = Text(verbatim: AnalyticsPresentation.forecastAmount(projection.total, currency: currency))
+                    .font(.body).monospacedDigit().multilineTextAlignment(.trailing)
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 0) {
+                        month.fixedSize()
+                        Spacer(minLength: Spacing.sm)
+                        amount.fixedSize()
+                    }
+                    VStack(spacing: Spacing.xxs) {
+                        month.fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        amount.fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+}
+
+private struct AnalyticsForecastChart: View {
+    let projections: [MonthlyProjection]
+    let currency: String
+    @State private var mode: AnalyticsPresentation.ForecastLabelMode = .list
+    @State private var showsMonths = false
+
+    private let chartHeight: CGFloat = 168
+    private let valueFont = UIFont.systemFont(ofSize: 10, weight: .medium)
+    private let monthFont = UIFont.systemFont(ofSize: 12)
+
+    private struct Label: Identifiable {
+        let projection: MonthlyProjection
+        let month: String
+        let full: String
+        let compact: String?
+        var id: Date { projection.id }
+    }
+
+    var body: some View {
+        let locale = PresentationLocale.current
+        let labels = projections.map { projection in
+            Label(projection: projection, month: projection.shortLabel,
+                  full: AnalyticsPresentation.forecastAmount(projection.total, currency: currency, locale: locale),
+                  compact: AnalyticsPresentation.compactForecastAmount(projection.total, locale: locale))
+        }
+
+        VStack(alignment: .leading, spacing: Spacing.sm) {
+            HStack(spacing: Spacing.xs) {
+                Text("overview.monthlyPlan.scheduled")
+                if mode == .compact {
+                    Text(verbatim: currency)
+                }
+            }
+            .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
+
+            Group {
+                if mode == .list {
+                    AnalyticsForecastMonths(projections: projections, currency: currency)
+                } else {
+                    Color.clear.frame(height: chartHeight + Spacing.xs)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("Прогноз на 6 месяцев"))
+                        .accessibilityValue(Text(verbatim: labels.map { "\($0.month): \($0.full)" }.joined(separator: "; ")))
+                        .accessibilityHidden(mode == .compact && showsMonths)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            // A stable chart proposal keeps measurement independent of the chosen presentation.
+            .background(alignment: .top) {
+                chart(labels)
+                    .padding(.top, Spacing.xs)
+                    .opacity(mode == .full || mode == .compact ? 1 : 0)
+                    .accessibilityHidden(true)
+            }
+
+            if mode == .compact {
+                DisclosureGroup(isExpanded: $showsMonths) {
+                    AnalyticsForecastMonths(projections: projections, currency: currency)
+                        .padding(.top, Spacing.xxs)
+                } label: {
+                    Text("analytics.forecast.byMonth")
+                        .foregroundStyle(SoftClubColor.textPrimary)
+                }
+            }
+        }
+    }
+
+    private func chart(_ labels: [Label]) -> some View {
+        Chart(labels) { label in
+            BarMark(
+                x: .value(String(localized: "Месяц"), label.month),
+                y: .value(String(localized: "Сумма"), label.projection.doubleTotal)
+            )
+            .foregroundStyle(ColorTokens.accent.gradient)
+            .cornerRadius(6)
+        }
+        .chartYScale(range: .plotDimension(endPadding: valueLabelHeight + Spacing.sm))
+        .chartYAxis(.hidden)
+        .chartXAxis {
+            AxisMarks(values: labels.map(\.month)) { _ in
+                AxisValueLabel(collisionResolution: .disabled)
+                    .font(Font(monthFont))
+                    .foregroundStyle(ColorTokens.textSecondary)
+            }
+        }
+        .chartOverlay { proxy in
+            GeometryReader { geometry in
+                if let anchor = proxy.plotFrame {
+                    annotations(labels, proxy: proxy, plot: geometry[anchor])
+                } else {
+                    Color.clear.onAppear { mode = .list }
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+        .frame(height: chartHeight)
+    }
+
+    private var valueLabelHeight: CGFloat { ceil(valueFont.lineHeight) }
+
+    private func annotations(_ labels: [Label], proxy: ChartProxy, plot: CGRect) -> some View {
+        let positioned = labels.compactMap { label -> (label: Label, metrics: AnalyticsPresentation.ForecastLabelMetrics)? in
+            guard let x = proxy.position(forX: label.month), let y = proxy.position(forY: label.projection.doubleTotal)
+            else { return nil }
+            let metrics = AnalyticsPresentation.ForecastLabelMetrics(
+                barTop: CGPoint(x: plot.minX + x, y: plot.minY + y),
+                monthWidth: width(of: label.month, font: monthFont),
+                fullWidth: width(of: label.full, font: valueFont),
+                compactWidth: label.compact.map { width(of: $0, font: valueFont) }
+            )
+            return (label, metrics)
+        }
+        let selection = AnalyticsPresentation.forecastLabelMode(in: plot, labels: positioned.map(\.metrics),
+                                                               valueHeight: valueLabelHeight, clearance: Spacing.xxs)
+        return ZStack {
+            Color.clear
+            if selection != .list {
+                ForEach(positioned, id: \.label.id) { item in
+                    if let text = selection == .compact ? item.label.compact : item.label.full {
+                        Text(verbatim: text)
+                            .font(Font(valueFont))
+                            .foregroundStyle(SoftClubColor.textSecondary)
+                            .fixedSize()
+                            .position(x: item.metrics.barTop.x,
+                                      y: item.metrics.barTop.y - Spacing.xxs - valueLabelHeight / 2)
+                    }
+                }
+            }
+        }
+        .onChange(of: selection, initial: true) { _, selection in mode = selection }
+    }
+
+    private func width(of text: String, font: UIFont) -> CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: font]).width)
+    }
+}
+
 private struct AnalyticsSurface<Content: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @ScaledMetric(relativeTo: .headline) private var headingSize = 18
@@ -600,6 +757,7 @@ private struct AnalyticsSurface<Content: View>: View {
 private struct AnalyticsItemRow: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var textSize = 16
+    @ScaledMetric(relativeTo: .caption) private var captionSize: CGFloat = 12
     let title: String
     let subtitle: String?
     let amount: Decimal
@@ -610,31 +768,38 @@ private struct AnalyticsItemRow: View {
     var normalized = false
 
     var body: some View {
-        HStack(alignment: .center, spacing: 12) {
+        AnalyticsItemRowLayout(
+            minimumIdentityWidth: minimumIdentityWidth,
+            prefersVertical: dynamicTypeSize.isAccessibilitySize
+        ) {
             icon.accessibilityHidden(true)
-            ViewThatFits(in: .horizontal) {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    HStack(spacing: 12) {
-                        identity
-                            .fixedSize(horizontal: true, vertical: true)
-                        Spacer(minLength: 0)
-                        money
-                            .fixedSize(horizontal: true, vertical: true)
-                    }
-                }
-                VStack(alignment: .leading, spacing: 8) {
-                    identity
-                    money
-                }
-            }
+            identity
+            money
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
+        .padding(.vertical, Spacing.xxs)
         .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
 
+    private var minimumIdentityWidth: CGFloat {
+        let titleWidth = widestWord(in: title, font: .systemFont(ofSize: textSize, weight: .semibold))
+        let subtitleWidth = widestWord(in: subtitle ?? "", font: .systemFont(ofSize: captionSize))
+        return max(titleWidth, subtitleWidth)
+    }
+
+    private func widestWord(in text: String, font: UIFont) -> CGFloat {
+        var width: CGFloat = 0
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byWords, .localized]) { word, _, _, _ in
+            guard let word else { return }
+            width = max(width, ceil((word as NSString).size(withAttributes: [.font: font]).width))
+        }
+        return width
+    }
+
     private var identity: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
             Text(title).font(.system(size: textSize, weight: .semibold))
                 .foregroundStyle(SoftClubColor.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -647,7 +812,7 @@ private struct AnalyticsItemRow: View {
     }
 
     private var money: some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .trailing, spacing: Spacing.xxxs) {
             Text(formattedAmount).font(.system(size: textSize, weight: .medium))
                 .monospacedDigit().foregroundStyle(SoftClubColor.textPrimary)
             if let cycle {
@@ -655,6 +820,7 @@ private struct AnalyticsItemRow: View {
                     .accessibilityLabel(cycle.accessibilityText)
             }
         }
+        .multilineTextAlignment(.trailing)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -681,6 +847,70 @@ private struct AnalyticsItemRow: View {
                 .frame(width: 40, height: 40)
                 .background(SoftClubColor.elevatedSurface, in: RoundedRectangle(cornerRadius: 10))
         }
+    }
+}
+
+private struct AnalyticsItemRowLayout: Layout {
+    let minimumIdentityWidth: CGFloat
+    let prefersVertical: Bool
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let row = arrangement(width: proposal.width, subviews: subviews)
+        return CGSize(width: row.width, height: row.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let row = arrangement(width: bounds.width, subviews: subviews)
+        for (subview, placement) in zip(subviews, row.placements) {
+            subview.place(at: CGPoint(x: bounds.minX + placement.origin.x, y: bounds.minY + placement.origin.y),
+                          anchor: .topLeading, proposal: placement.proposal)
+        }
+    }
+
+    private struct Placement {
+        let origin: CGPoint
+        let proposal: ProposedViewSize
+    }
+
+    private func arrangement(width: CGFloat?, subviews: Subviews) -> (width: CGFloat, height: CGFloat, placements: [Placement]) {
+        let icon = subviews[0].sizeThatFits(.unspecified)
+        let identityIdeal = subviews[1].sizeThatFits(.unspecified)
+        let moneyIdeal = subviews[2].sizeThatFits(.unspecified)
+        let identityX = icon.width + Spacing.sm
+        let width = width ?? identityX + identityIdeal.width + Spacing.sm + moneyIdeal.width
+        let contentWidth = max(0, width - identityX)
+        let horizontalIdentityWidth = contentWidth - Spacing.sm - moneyIdeal.width
+
+        if !prefersVertical, horizontalIdentityWidth >= minimumIdentityWidth, horizontalIdentityWidth > 0 {
+            let identityProposal = ProposedViewSize(width: horizontalIdentityWidth, height: nil)
+            let identity = subviews[1].dimensions(in: identityProposal)
+            // A narrow column should not turn a compact row into a tall stack of words.
+            if identity.width <= horizontalIdentityWidth,
+               identity.height <= identityIdeal.height + Spacing.xs + moneyIdeal.height {
+                let money = subviews[2].dimensions(in: .unspecified)
+                let baseline = max(identity[.firstTextBaseline], money[.firstTextBaseline])
+                let identityY = baseline - identity[.firstTextBaseline]
+                let moneyY = baseline - money[.firstTextBaseline]
+                let pairHeight = max(identityY + identity.height, moneyY + money.height)
+                let height = max(icon.height, pairHeight)
+                let pairY = (height - pairHeight) / 2
+                return (width, height, [
+                    Placement(origin: CGPoint(x: 0, y: (height - icon.height) / 2), proposal: .unspecified),
+                    Placement(origin: CGPoint(x: identityX, y: pairY + identityY), proposal: identityProposal),
+                    Placement(origin: CGPoint(x: width - money.width, y: pairY + moneyY), proposal: .unspecified),
+                ])
+            }
+        }
+
+        let column = ProposedViewSize(width: contentWidth, height: nil)
+        let identity = subviews[1].sizeThatFits(column)
+        let money = subviews[2].sizeThatFits(column)
+        let moneyY = identity.height + Spacing.xs
+        return (width, max(icon.height, moneyY + money.height), [
+            Placement(origin: .zero, proposal: .unspecified),
+            Placement(origin: CGPoint(x: identityX, y: 0), proposal: column),
+            Placement(origin: CGPoint(x: identityX, y: moneyY), proposal: column),
+        ])
     }
 }
 

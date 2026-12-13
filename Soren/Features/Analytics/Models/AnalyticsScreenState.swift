@@ -1,6 +1,6 @@
 import Foundation
 
-/// Analytics-only chart text. Decimal rounding never turns a positive value into a zero label.
+/// Analytics-only formatting and label placement policy. The chart receives its measured plot.
 enum AnalyticsPresentation {
     static func forecastAmount(_ amount: Decimal, currency: String,
                                locale: Locale = PresentationLocale.current) -> String {
@@ -17,6 +17,49 @@ enum AnalyticsPresentation {
         formatter.maximumFractionDigits = amount != 0 && rounded == 0 ? 38 : places
         formatter.roundingMode = .halfUp
         return formatter.string(from: amount as NSDecimalNumber) ?? "\(amount) \(currency)"
+    }
+
+    static func compactForecastAmount(_ amount: Decimal, locale: Locale = PresentationLocale.current) -> String? {
+        let style = Decimal.FormatStyle(locale: locale).notation(.compactName).precision(.significantDigits(1...2))
+        let label = style.format(amount)
+        guard amount == 0 || label != style.format(0) else { return nil }
+        return label
+    }
+
+    enum ForecastLabelMode: Equatable {
+        case full, compact, list
+    }
+
+    struct ForecastLabelMetrics {
+        let barTop: CGPoint
+        let monthWidth: CGFloat
+        let fullWidth: CGFloat
+        let compactWidth: CGFloat?
+    }
+
+    static func forecastLabelMode(in plot: CGRect, labels: [ForecastLabelMetrics],
+                                  valueHeight: CGFloat, clearance: CGFloat) -> ForecastLabelMode {
+        guard labels.count == 6, plot.width > 0, plot.height > 0 else { return .list }
+        let ordered = labels.sorted { $0.barTop.x < $1.barTop.x }
+
+        func fits(_ width: (ForecastLabelMetrics) -> CGFloat?) -> Bool {
+            var previousRight: CGFloat?
+            for label in ordered {
+                guard let width = width(label) else { return false }
+                let left = label.barTop.x - width / 2
+                let right = label.barTop.x + width / 2
+                guard left >= plot.minX, right <= plot.maxX,
+                      previousRight.map({ $0 + clearance <= left }) ?? true else { return false }
+                previousRight = right
+            }
+            return true
+        }
+
+        guard fits({ $0.monthWidth }), ordered.allSatisfy({
+            $0.barTop.y - clearance - valueHeight >= plot.minY && $0.barTop.y <= plot.maxY
+        }) else { return .list }
+        if fits({ $0.fullWidth }) { return .full }
+        return fits({ $0.compactWidth }) ? .compact : .list
     }
 }
 
