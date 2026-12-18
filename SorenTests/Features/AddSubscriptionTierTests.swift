@@ -69,11 +69,11 @@ struct AddSubscriptionSaveTests {
         func cleanUp() { defaults.removePersistentDomain(forName: suite) }
     }
 
-    private func fixture(withReconciliation: Bool = true) throws -> Fixture {
+    private func fixture(withReconciliation: Bool = true, repository: Repository? = nil) throws -> Fixture {
         let suite = "AddSubscriptionSaveTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         let preferences = UserPreferencesRepository(defaults: defaults, initialDeviceRegionCode: "RU")
-        let repository = Repository()
+        let repository = repository ?? Repository()
         let reconciliation = Reconciliation()
         let today = try BillingCivilDay.canonicalDate(for: CivilDate(year: 2026, month: 10, day: 21))
         let vm = AddSubscriptionViewModel(
@@ -306,6 +306,78 @@ struct AddSubscriptionSaveTests {
         #expect(!f.vm.hasNotificationWarning)
         #expect(f.vm.shouldDismissAfterSave)
         #expect(f.repository.saveCalls == 1)
+    }
+
+    @Test("Custom entry preserves manual defaults and saves the chosen category",
+          arguments: [ItemCategory.vpn, .video, .aiTools, .creators])
+    func customEntryUsesManualDefaults(initialCategory: ItemCategory) async throws {
+        let f = try fixture()
+        defer { f.cleanUp() }
+        f.vm.startManualEntry()
+        #expect(f.vm.category == .other)
+        let defaultCurrency = f.vm.currencyCode
+        let defaultCycle = f.vm.billingCycle
+        let defaultStart = f.vm.startDate
+        let defaultNextCharge = f.vm.nextChargeDate
+        let defaultReminder = f.vm.chargeReminder
+
+        let provider = try #require(ProviderCatalog.all.first { !$0.plans.isEmpty })
+        f.vm.selectProvider(provider)
+        f.vm.selectTier(try #require(provider.plans.first))
+        f.vm.title = "Old draft"
+        f.vm.amountText = "500"
+        f.vm.startManualEntry(category: initialCategory)
+
+        #expect(f.vm.category == initialCategory)
+        #expect(f.vm.selectedProvider == nil)
+        #expect(f.vm.selectedTier == nil)
+        #expect(f.vm.title.isEmpty)
+        #expect(f.vm.amountText.isEmpty)
+        #expect(f.vm.currencyCode == defaultCurrency)
+        #expect(f.vm.billingCycle == defaultCycle)
+        #expect(f.vm.startDate == defaultStart)
+        #expect(f.vm.nextChargeDate == defaultNextCharge)
+        #expect(f.vm.chargeReminder == defaultReminder)
+        #expect(!f.vm.canSave)
+        f.vm.title = "My subscription"
+        f.vm.amountText = "-1"
+        #expect(!f.vm.canSave)
+        f.vm.amountText = "19.25"
+        let chosenCategory: ItemCategory = initialCategory == .video ? .music : initialCategory
+        f.vm.category = chosenCategory
+        #expect(f.vm.canSave)
+        #expect(try await f.vm.save())
+        let item = try #require(f.repository.items.first)
+        #expect(item.providerID == nil)
+        #expect(item.providerName == "My subscription")
+        #expect(item.category == chosenCategory)
+        #expect(item.amount == Decimal(string: "19.25"))
+    }
+
+    @Test("Two saves from the same custom category preserve independent identities and amounts")
+    func customEntriesStayIndependent() async throws {
+        let first = try fixture()
+        defer { first.cleanUp() }
+        let second = try fixture(repository: first.repository)
+        defer { second.cleanUp() }
+        first.vm.startManualEntry(category: .vpn)
+        first.vm.title = "Home network"
+        first.vm.amountText = "12"
+        second.vm.startManualEntry(category: .vpn)
+        second.vm.title = "Travel network"
+        second.vm.amountText = "25"
+
+        #expect(try await first.vm.save())
+        #expect(try await second.vm.save())
+        #expect(first.repository.saveCalls == 2)
+        #expect(first.repository.items.count == 2)
+        let a = try #require(first.repository.items.first { $0.title == "Home network" })
+        let b = try #require(first.repository.items.first { $0.title == "Travel network" })
+        #expect(a.id != b.id)
+        #expect(a.providerID == nil && b.providerID == nil)
+        #expect(a.category == .vpn && b.category == .vpn)
+        #expect(a.title == "Home network" && b.title == "Travel network")
+        #expect(a.amount == 12 && b.amount == 25)
     }
 
     @Test("Identical fields in independent Add lifetimes remain legitimate")

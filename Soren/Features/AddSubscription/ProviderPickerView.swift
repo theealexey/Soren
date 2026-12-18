@@ -124,33 +124,86 @@ struct ProviderPickerView: View {
     // MARK: - Catalog by Category
 
     private var catalogSections: some View {
-        ForEach(viewModel.providersByCategory, id: \.category) { group in
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                SectionHeader(group.category.displayName)
-                    .padding(.horizontal, Spacing.lg)
+        let providers = Dictionary(uniqueKeysWithValues:
+            viewModel.providersByCategory.map { ($0.category, $0.providers) }
+        )
+        let templates = Dictionary(uniqueKeysWithValues:
+            CustomServiceTemplate.allCases
+                .filter { $0.matches(viewModel.searchText) }
+                .map { ($0.category, $0) }
+        )
 
-                PremiumCard {
-                    VStack(spacing: 0) {
-                        ForEach(Array(group.providers.enumerated()), id: \.element.id) { index, provider in
-                            Button {
-                                viewModel.selectProvider(provider)
-                                formPresentationID += 1
-                                isShowingForm = true
-                            } label: {
-                                catalogRow(provider)
-                            }
-                            .buttonStyle(.plain)
-
-                            if index < group.providers.count - 1 {
-                                Divider()
-                                    .padding(.leading, SorenListRow.dividerInset)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, Spacing.lg)
+        return ForEach(ItemCategory.allCases, id: \.self) { category in
+            let categoryProviders = providers[category, default: []]
+            let template = templates[category]
+            if !categoryProviders.isEmpty || template != nil {
+                catalogSection(category, providers: categoryProviders, template: template)
             }
         }
+    }
+
+    private func catalogSection(
+        _ category: ItemCategory,
+        providers: [ProviderTemplate],
+        template: CustomServiceTemplate?
+    ) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            SectionHeader(category.displayName)
+                .padding(.horizontal, Spacing.lg)
+
+            PremiumCard {
+                VStack(spacing: 0) {
+                    ForEach(Array(providers.enumerated()), id: \.element.id) { index, provider in
+                        Button {
+                            viewModel.selectProvider(provider)
+                            formPresentationID += 1
+                            isShowingForm = true
+                        } label: {
+                            catalogRow(provider)
+                        }
+                        .buttonStyle(.plain)
+
+                        if index < providers.count - 1 || template != nil {
+                            Divider()
+                                .padding(.leading, SorenListRow.dividerInset)
+                        }
+                    }
+
+                    if let template {
+                        customServiceRow(template)
+                    }
+                }
+            }
+            .padding(.horizontal, Spacing.lg)
+        }
+    }
+
+    private func customServiceRow(_ template: CustomServiceTemplate) -> some View {
+        Button {
+            viewModel.startManualEntry(category: template.category)
+            formPresentationID += 1
+            isShowingForm = true
+        } label: {
+            HStack(spacing: Spacing.sm) {
+                template.icon
+                    .accessibilityHidden(true)
+
+                Text(template.title)
+                    .font(Typography.headline)
+                    .foregroundStyle(ColorTokens.textPrimary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                Image(systemName: "chevron.right")
+                    .font(Typography.caption)
+                    .foregroundStyle(ColorTokens.textTertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.vertical, Spacing.xs)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier(template.accessibilityID)
     }
 
     private func catalogRow(_ provider: ProviderTemplate) -> some View {
@@ -170,6 +223,96 @@ struct ProviderPickerView: View {
         }
         .padding(.vertical, Spacing.xs)
         .contentShape(Rectangle())
+    }
+}
+
+private enum CustomServiceTemplate: CaseIterable {
+    case vpn, streaming, ai, donations
+
+    var category: ItemCategory {
+        switch self {
+        case .vpn: .vpn
+        case .streaming: .video
+        case .ai: .aiTools
+        case .donations: .creators
+        }
+    }
+
+    private var titleResource: LocalizedStringResource {
+        switch self {
+        case .vpn: "add.customService.vpn"
+        case .streaming: "add.customService.streaming"
+        case .ai: "add.customService.ai"
+        case .donations: "add.customService.donations"
+        }
+    }
+
+    var title: String { String(localized: titleResource) }
+
+    var accessibilityID: String { "add.customService.\(category.rawValue)" }
+
+    private var aliases: [String] {
+        switch self {
+        case .vpn: ["vpn", "впн"]
+        case .streaming: ["streaming", "стриминг"]
+        case .ai: ["ai", "ии"]
+        case .donations: ["donation", "донат"]
+        }
+    }
+
+    func matches(_ query: String) -> Bool {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return true }
+
+        let localizedTitles = ["ru", "en"].map { language in
+            var resource = titleResource
+            resource.locale = Locale(identifier: language)
+            return String(localized: resource)
+        }
+        return (localizedTitles + aliases).contains { $0.range(of: term, options: .caseInsensitive) != nil }
+    }
+
+    private var symbolName: String? {
+        switch self {
+        case .vpn: "globe"
+        case .streaming: "play.rectangle"
+        case .ai: nil
+        case .donations: "heart"
+        }
+    }
+
+    var icon: some View {
+        ZStack(alignment: .topLeading) {
+            glyphView
+                .frame(width: 24, height: 24)
+                .position(x: 16, y: 16)
+
+            Image(systemName: "plus.circle")
+                .font(.system(size: 11, weight: .medium))
+                .position(x: 32, y: 32)
+        }
+        .symbolRenderingMode(.monochrome)
+        .foregroundStyle(ColorTokens.textPrimary)
+        .frame(width: 40, height: 40)
+    }
+
+    @ViewBuilder
+    private var glyphView: some View {
+        if let symbolName {
+            Image(systemName: symbolName)
+                .font(.system(size: 24, weight: .medium))
+        } else {
+            // The single system sparkle is solid. Draw the approved outline.
+            Path { path in
+                path.move(to: CGPoint(x: 12, y: 1))
+                path.addQuadCurve(to: CGPoint(x: 23, y: 12), control: CGPoint(x: 13, y: 11))
+                path.addQuadCurve(to: CGPoint(x: 12, y: 23), control: CGPoint(x: 13, y: 13))
+                path.addQuadCurve(to: CGPoint(x: 1, y: 12), control: CGPoint(x: 11, y: 13))
+                path.addQuadCurve(to: CGPoint(x: 12, y: 1), control: CGPoint(x: 11, y: 11))
+                path.closeSubpath()
+            }
+            .stroke(style: StrokeStyle(lineWidth: 1.5, lineJoin: .round))
+        }
     }
 }
 

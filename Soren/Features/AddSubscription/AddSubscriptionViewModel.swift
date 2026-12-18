@@ -349,7 +349,7 @@ final class AddSubscriptionViewModel {
         }
     }
 
-    func startManualEntry() {
+    func startManualEntry(category: ItemCategory = .other) {
         renewalDecisionDeadline = nil
         selectedProvider = nil
         selectedTier = nil
@@ -361,7 +361,7 @@ final class AddSubscriptionViewModel {
             currencyCode = preferences.load().defaultCurrencyCode
             billingCycle = .monthly
         }
-        category = .other
+        self.category = category
         itemType = .subscription
         isNextChargeDateManuallySet = false
         do { startDate = try BillingCivilDay.civilDate(containing: currentDate(), in: timeZone()) }

@@ -25,6 +25,34 @@
         "ru" : { "stringUnit" : { "state" : "translated", "value" : "Перезапустите приложение с корректной конфигурацией тестового сценария." } }
       }
     },
+    "add.customService.vpn" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Custom VPN" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Свой VPN" } }
+      }
+    },
+    "add.customService.streaming" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Custom Streaming" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Свой стриминг" } }
+      }
+    },
+    "add.customService.ai" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Custom AI Service" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Свой AI-сервис" } }
+      }
+    },
+    "add.customService.donations" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Custom Donation Service" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Свой донат-сервис" } }
+      }
+    },
     "addSubscription.notificationWarning.title" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Subscription saved" } },
