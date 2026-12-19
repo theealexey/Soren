@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Production Overview
 
@@ -50,38 +51,44 @@ struct HomeView: View {
     }
 
     private func overview(_ viewModel: HomeViewModel) -> some View {
-        ScrollView {
-            if #available(iOS 26, *) {
-                GlassEffectContainer(spacing: 0) {
-                    overviewZones(viewModel)
+        GeometryReader { geometry in
+            let contentWidth = max(0, geometry.size.width - 40)
+            ScrollView {
+                if #available(iOS 26, *) {
+                    GlassEffectContainer(spacing: 0) {
+                        overviewZones(viewModel, contentWidth: contentWidth)
+                    }
+                } else {
+                    overviewZones(viewModel, contentWidth: contentWidth)
                 }
-            } else {
-                overviewZones(viewModel)
             }
+            .defaultScrollAnchor(.top)
+            .scrollIndicators(.hidden)
         }
-        .defaultScrollAnchor(.top)
-        .scrollIndicators(.hidden)
     }
 
-    private func overviewZones(_ viewModel: HomeViewModel) -> some View {
+    private func overviewZones(_ viewModel: HomeViewModel, contentWidth: CGFloat) -> some View {
         LazyVStack(alignment: .leading, spacing: 0) {
             OverviewHeader(monthLabel: viewModel.monthLabel, addAction: addSubscription)
                 .padding(.bottom, 20)
 
             MonthlyPlanHeroView(
                 presentation: viewModel.monthlyPlan,
-                monthSchedule: viewModel.monthSchedule
+                monthSchedule: viewModel.monthSchedule,
+                contentWidth: max(0, contentWidth - 40)
             )
 
             UpcomingChargesSectionView(
                 presentation: viewModel.upcoming,
+                contentWidth: max(0, contentWidth - 32),
                 onSelectItem: { navigateToItem($0) }
             )
-            .padding(.top, 28)
+            .padding(.top, 24)
 
             OverviewStatusTiles(counts: viewModel.statusCounts)
-                .padding(.top, 20)
+                .padding(.top, 16)
         }
+        .frame(width: contentWidth, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.top, 12)
         .padding(.bottom, 24)
@@ -97,13 +104,15 @@ private struct SoftClubOverviewCanvas: View {
 }
 
 private struct OverviewHeader: View {
+    @ScaledMetric(relativeTo: .title) private var monthTitleSize: CGFloat = 28
+
     let monthLabel: String
     let addAction: AddSubscriptionAction
 
     var body: some View {
         HStack(alignment: .center, spacing: 16) {
             Text(verbatim: monthLabel)
-                .font(.system(size: 28, weight: .semibold))
+                .font(.system(size: monthTitleSize, weight: .semibold))
                 .foregroundStyle(SoftClubColor.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
@@ -145,6 +154,7 @@ private struct MonthlyPlanHeroView: View {
 
     let presentation: MonthlyPlanHeroPresentation
     let monthSchedule: MonthSchedulePresentation?
+    let contentWidth: CGFloat
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -158,14 +168,13 @@ private struct MonthlyPlanHeroView: View {
             Spacer(minLength: 0)
 
             if let monthSchedule {
-                MonthScheduleRailView(presentation: monthSchedule)
+                MonthScheduleRailView(presentation: monthSchedule, width: contentWidth)
             }
         }
-        .frame(minHeight: 170, alignment: .topLeading)
-        .padding(.horizontal, 20)
-        .padding(.vertical, 15)
+        .frame(minHeight: 144, alignment: .topLeading)
+        .padding(20)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(OverviewGlassSurface(cornerRadius: 28, opaqueColor: SoftClubColor.elevatedSurface))
+        .modifier(OverviewSurface(role: .hero))
     }
 
     private var financialContent: some View {
@@ -175,11 +184,12 @@ private struct MonthlyPlanHeroView: View {
                 .foregroundStyle(SoftClubColor.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            Text(verbatim: presentation.primary)
-                .font(.system(size: plannedAmountSize, weight: .regular))
-                .monospacedDigit()
+            RecurringCostAmount(
+                value: presentation.primary,
+                font: .monospacedDigitSystemFont(ofSize: plannedAmountSize, weight: .regular),
+                fittingWidth: contentWidth
+            )
                 .foregroundStyle(SoftClubColor.textPrimary)
-                .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 8)
 
             Text(verbatim: presentation.leadingSupport)
@@ -213,36 +223,66 @@ private struct MonthlyPlanHeroView: View {
 
 // MARK: - Passive Overview Surfaces
 
-struct OverviewGlassSurface: ViewModifier {
+struct OverviewSurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
-    let cornerRadius: CGFloat
-    let opaqueColor: Color
+    enum Role: Equatable {
+        case hero, upcoming, statusTile
 
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-
-        if reduceTransparency || colorSchemeContrast == .increased {
-            content
-                .background(opaqueColor, in: shape)
-                .overlay { shape.strokeBorder(SoftClubColor.subtleBorder, lineWidth: 1) }
-        } else if #available(iOS 26, *) {
-            content
-                .glassEffect(
-                    colorScheme == .light
-                        ? .regular.tint(SoftClubColor.secondaryCanvas)
-                        : .regular,
-                    in: .rect(cornerRadius: cornerRadius)
-                )
-                .overlay { shape.strokeBorder(SoftClubColor.subtleBorder, lineWidth: 0.5) }
-        } else {
-            content
-                .background(.thinMaterial, in: shape)
-                .overlay { shape.strokeBorder(SoftClubColor.subtleBorder, lineWidth: 0.5) }
+        var cornerRadius: CGFloat {
+            switch self {
+            case .hero: 24
+            case .upcoming: 20
+            case .statusTile: 16
+            }
         }
+    }
+
+    let role: Role
+
+    private var usesOpaquePresentation: Bool {
+        reduceTransparency || colorSchemeContrast == .increased
+    }
+
+    private var highlightOpacity: Double {
+        guard !usesOpaquePresentation else { return 0 }
+        let heroOpacity = colorScheme == .dark ? 0.06 : 0.04
+        switch role {
+        case .hero: return heroOpacity
+        case .upcoming: return 0
+        case .statusTile: return heroOpacity / 2
+        }
+    }
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: role.cornerRadius, style: .continuous)
+        let isDark = colorScheme == .dark
+        let hasShadow = role == .hero && !usesOpaquePresentation
+        let shadowColor = isDark ? ShadowTokens.md.color : ShadowTokens.sm.color
+        let borderWidth: CGFloat = colorSchemeContrast == .increased ? 1 : 0.5
+
+        content
+            .background {
+                shape.fill(role == .hero ? SoftClubColor.elevatedSurface : SoftClubColor.surface)
+                    .overlay {
+                        if highlightOpacity > 0 {
+                            shape.fill(LinearGradient(
+                                colors: [SoftClubColor.textPrimary.opacity(highlightOpacity), .clear],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ))
+                        }
+                    }
+                    .shadow(color: hasShadow ? shadowColor : .clear,
+                            radius: isDark ? 10 : 12, x: 0, y: isDark ? 4 : 5)
+            }
+            .overlay {
+                if role != .upcoming || usesOpaquePresentation {
+                    shape.strokeBorder(SoftClubColor.subtleBorder, lineWidth: borderWidth)
+                }
+            }
     }
 }
 
@@ -268,11 +308,7 @@ private struct OverviewStatusTiles: View {
     private var tiles: some View {
         OverviewStatusTile(label: String(localized: "Активные"), count: counts?.active)
         OverviewStatusTile(label: String(localized: "Пробные"), count: counts?.trial)
-        OverviewStatusTile(
-            label: String(localized: "На паузе"),
-            count: counts?.paused,
-            hasRedEdge: true
-        )
+        OverviewStatusTile(label: String(localized: "На паузе"), count: counts?.paused)
     }
 }
 
@@ -282,34 +318,22 @@ private struct OverviewStatusTile: View {
 
     let label: String
     let count: Int?
-    var hasRedEdge = false
-
     var body: some View {
-        ZStack(alignment: .leading) {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: label)
-                    .font(.system(size: labelSize))
-                    .foregroundStyle(SoftClubColor.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: label)
+                .font(.system(size: labelSize))
+                .foregroundStyle(SoftClubColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading)
 
-                Text(verbatim: count.map { $0.formatted() } ?? "—")
-                    .font(.system(size: countSize, weight: .regular))
-                    .monospacedDigit()
-                    .foregroundStyle(SoftClubColor.textPrimary)
-            }
-
-            if hasRedEdge {
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(SoftClubColor.signatureRed)
-                    .frame(width: 2, height: 44)
-                    .offset(x: -8)
-                    .accessibilityHidden(true)
-            }
+            Text(verbatim: count.map { $0.formatted() } ?? "—")
+                .font(.system(size: countSize, weight: .regular))
+                .monospacedDigit()
+                .foregroundStyle(SoftClubColor.textPrimary)
         }
         .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
         .padding(16)
-        .modifier(OverviewGlassSurface(cornerRadius: 20, opaqueColor: SoftClubColor.surface))
+        .modifier(OverviewSurface(role: .statusTile))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(
             count.map { "\(label), \($0.formatted())" }

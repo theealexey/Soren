@@ -1,13 +1,17 @@
 import SwiftUI
+import UIKit
 
 struct UpcomingChargesSectionView: View {
+    @ScaledMetric(relativeTo: .title3) private var sectionTitleSize: CGFloat = 20
+
     let presentation: UpcomingChargesPresentation
+    let contentWidth: CGFloat
     let onSelectItem: (RecurringItem) -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(String(localized: "Ближайшие списания"))
-                .font(.system(size: 20, weight: .semibold))
+                .font(.system(size: sectionTitleSize, weight: .semibold))
                 .foregroundStyle(SoftClubColor.textPrimary)
                 .accessibilityAddTraits(.isHeader)
 
@@ -28,7 +32,7 @@ struct UpcomingChargesSectionView: View {
                     Button {
                         onSelectItem(row.item)
                     } label: {
-                        UpcomingChargeRow(presentation: row)
+                        UpcomingChargeRow(presentation: row, contentWidth: contentWidth)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -37,13 +41,13 @@ struct UpcomingChargesSectionView: View {
                         Rectangle()
                             .fill(SoftClubColor.subtleSeparator)
                             .frame(height: 0.5)
-                            .padding(.leading, 74)
+                            .padding(.leading, 68)
                             .padding(.trailing, 16)
                     }
                 }
             }
         }
-        .modifier(OverviewGlassSurface(cornerRadius: 24, opaqueColor: SoftClubColor.surface))
+        .modifier(OverviewSurface(role: .upcoming))
     }
 }
 
@@ -55,17 +59,43 @@ private struct UpcomingChargeRow: View {
     @ScaledMetric(relativeTo: .body) private var amountSize: CGFloat = 17
 
     let presentation: UpcomingChargePresentation
+    let contentWidth: CGFloat
+
+    private var amountFont: UIFont {
+        .monospacedDigitSystemFont(ofSize: amountSize, weight: .medium)
+    }
+
+    private var horizontalIdentityWidth: CGFloat {
+        contentWidth - ProviderIcon.Size.medium.frame - 2 * Spacing.sm
+            - RecurringCostAmount.width(of: presentation.amount, font: amountFont)
+    }
+
+    private var minimumIdentityWidth: CGFloat {
+        max(
+            widestWord(in: presentation.providerName, font: .systemFont(ofSize: titleSize, weight: .medium)),
+            widestWord(in: presentation.chargeDate, font: .systemFont(ofSize: dateSize))
+        )
+    }
+
+    private func widestWord(in text: String, font: UIFont) -> CGFloat {
+        var width: CGFloat = 0
+        text.enumerateSubstrings(in: text.startIndex..<text.endIndex, options: [.byWords, .localized]) { word, _, _, _ in
+            guard let word else { return }
+            width = max(width, ceil((word as NSString).size(withAttributes: [.font: font]).width))
+        }
+        return width
+    }
 
     var body: some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
+            if dynamicTypeSize.isAccessibilitySize || horizontalIdentityWidth < minimumIdentityWidth || horizontalIdentityWidth <= 0 {
                 accessibilityLayout
             } else {
                 normalLayout
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 14)
+        .padding(.vertical, 12)
         .padding(.horizontal, 16)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
@@ -73,34 +103,36 @@ private struct UpcomingChargeRow: View {
     }
 
     private var normalLayout: some View {
-        HStack(alignment: .center, spacing: 14) {
+        HStack(alignment: .center, spacing: 12) {
             artwork
             providerIdentity
-            amount
+                .frame(width: horizontalIdentityWidth, alignment: .leading)
+            amount(fittingWidth: nil)
         }
     }
 
     private var accessibilityLayout: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 14) {
+            HStack(alignment: .top, spacing: 12) {
                 artwork
                 providerIdentity
             }
 
-            amount
+            amount(fittingWidth: contentWidth)
+                .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
     @ViewBuilder
     private var artwork: some View {
         if let provider = presentation.item.providerTemplate {
-            ProviderIcon(provider: provider, size: .overview)
+            ProviderIcon(provider: provider, size: .medium)
                 .environment(
                     \.colorScheme,
                     presentation.item.providerID == "github_copilot" ? .light : colorScheme
                 )
         } else {
-            ProviderIcon(category: presentation.item.category, size: .overview)
+            ProviderIcon(category: presentation.item.category, size: .medium)
         }
     }
 
@@ -109,21 +141,18 @@ private struct UpcomingChargeRow: View {
             Text(verbatim: presentation.providerName)
                 .font(.system(size: titleSize, weight: .medium))
                 .foregroundStyle(SoftClubColor.textPrimary)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
                 .fixedSize(horizontal: false, vertical: true)
 
             Text(verbatim: presentation.chargeDate)
                 .font(.system(size: dateSize))
                 .foregroundStyle(SoftClubColor.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var amount: some View {
-        Text(verbatim: presentation.amount)
-            .font(.system(size: amountSize, weight: .medium))
-            .monospacedDigit()
+    private func amount(fittingWidth: CGFloat?) -> some View {
+        RecurringCostAmount(value: presentation.amount, font: amountFont, fittingWidth: fittingWidth)
             .foregroundStyle(SoftClubColor.textPrimary)
-            .fixedSize(horizontal: true, vertical: false)
     }
 }

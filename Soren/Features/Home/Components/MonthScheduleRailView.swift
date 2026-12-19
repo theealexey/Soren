@@ -1,221 +1,209 @@
 import SwiftUI
+import UIKit
 
-/// Positions canonical monthly occurrences by their Gregorian civil day.
-/// This view performs visual clustering only; recurrence is resolved in Domain.
+/// Draws canonical occupied civil days on a single horizontal time axis.
 struct MonthScheduleRailView: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @ScaledMetric(relativeTo: .footnote) private var dateLabelSize: CGFloat = 13
+    @ScaledMetric(relativeTo: .footnote) private var dateLabelSize: CGFloat = 12
 
     let presentation: MonthSchedulePresentation
-
-    @State private var availableWidth: CGFloat = 320
+    let width: CGFloat
 
     var body: some View {
+        let font = UIFont.systemFont(ofSize: dateLabelSize)
+        let labelWidths = Dictionary(uniqueKeysWithValues: (1...max(1, presentation.daysInMonth)).map { day in
+            let text = day.formatted()
+            return (day, ceil((text as NSString).size(withAttributes: [.font: font]).width))
+        })
         let layout = MonthScheduleRailLayout.make(
-            presentation: presentation,
-            width: availableWidth
+            presentation: presentation, width: width, labelWidths: labelWidths
         )
 
-        GeometryReader { geometry in
-            let actualLayout = MonthScheduleRailLayout.make(
-                presentation: presentation,
-                width: geometry.size.width
-            )
-
-            ZStack(alignment: .topLeading) {
-                Rectangle()
-                    .fill(SoftClubColor.subtleSeparator)
-                    .frame(height: 1)
-                    .offset(y: actualLayout.railY)
-                    .accessibilityHidden(true)
-
-                if (1...presentation.daysInMonth).contains(presentation.todayDay) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(SoftClubColor.signatureRed)
-                        .frame(width: 2, height: 18)
-                        .position(
-                            x: actualLayout.x(for: presentation.todayDay),
-                            y: actualLayout.railY
-                        )
-                        .accessibilityLabel(String(localized: "Сегодня"))
-                }
-
-                ForEach(actualLayout.clusters) { cluster in
-                    MonthScheduleDotCluster(
-                        cluster: cluster,
-                        month: presentation.month,
-                        year: presentation.year
-                    )
-                    .position(x: cluster.x, y: actualLayout.y(forLane: cluster.lane))
-                }
-
-                ForEach(actualLayout.labelDays, id: \.self) { day in
-                    Text(day.formatted())
-                        .font(.system(size: dateLabelSize))
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                        .fixedSize()
-                        .position(x: actualLayout.x(for: day), y: actualLayout.railY + 27)
-                        .accessibilityHidden(true)
-                }
-            }
-            .frame(width: geometry.size.width, height: actualLayout.height)
+        if layout.isDrawable {
+            rail(layout, font: font)
+        } else {
+            readableSchedule(layout)
         }
-        .frame(height: layout.height)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _, newWidth in
-            guard newWidth > 0, newWidth != availableWidth else { return }
-            availableWidth = newWidth
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: layout.height)
     }
-}
 
-private struct MonthScheduleDotCluster: View {
-    let cluster: MonthScheduleRailLayout.Cluster
-    let month: Int
-    let year: Int
+    private func rail(_ layout: MonthScheduleRailLayout, font: UIFont) -> some View {
+        let labelHeight = ceil(font.lineHeight)
+        return ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(SoftClubColor.subtleSeparator)
+                .frame(width: layout.axisWidth, height: 0.5)
+                .position(x: layout.width / 2, y: layout.axisY)
+                .accessibilityHidden(true)
 
-    var body: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<cluster.visibleDotCount, id: \.self) { _ in
-                Circle()
+            ForEach(layout.markers) { marker in
+                Capsule()
                     .fill(SoftClubColor.textPrimary)
-                    .frame(width: 8, height: 8)
+                    .frame(width: marker.frame.width, height: marker.frame.height)
+                    .position(x: marker.frame.midX, y: marker.frame.midY)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(accessibleDay(marker))
             }
-        }
-        .overlay(alignment: .top) {
-            if cluster.count >= 4 {
-                Text(cluster.count.formatted())
-                    .font(.system(size: 11, weight: .semibold))
-                    .monospacedDigit()
+
+            if let today = layout.todayFrame {
+                Capsule()
+                    .fill(SoftClubColor.signatureRed)
+                    .frame(width: today.width, height: today.height)
+                    .position(x: today.midX, y: today.midY)
+                    .accessibilityLabel(String(localized: "Сегодня"))
+            }
+
+            ForEach(layout.labels) { label in
+                Text(label.day.formatted())
+                    .font(Font(font))
                     .foregroundStyle(SoftClubColor.textSecondary)
                     .fixedSize()
-                    .offset(y: -18)
+                    .position(x: label.x, y: layout.labelTop + labelHeight / 2)
                     .accessibilityHidden(true)
             }
         }
-        .frame(width: cluster.span)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(
-            "\(accessibleDate), \(String(localized: "\(cluster.count) списаний"))"
-        )
+        .frame(width: layout.width, height: layout.labelTop + labelHeight)
     }
 
-    private var accessibleDate: String {
+    /// Extremely narrow proposals retain each occupied date and count as text.
+    private func readableSchedule(_ layout: MonthScheduleRailLayout) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.xxs) {
+            if layout.showsToday {
+                Text(String(localized: "Сегодня"))
+                    .foregroundStyle(SoftClubColor.signatureRed)
+            }
+            ForEach(layout.markers) { marker in
+                Text(accessibleDay(marker))
+                    .foregroundStyle(SoftClubColor.textSecondary)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func accessibleDay(_ marker: MonthScheduleRailLayout.Marker) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .gmt
-        guard let date = calendar.date(from: DateComponents(
-            year: year,
-            month: month,
-            day: cluster.day,
-            hour: 12
-        )) else {
-            return "\(cluster.day).\(month).\(year)"
+        let dateText: String
+        if let date = calendar.date(from: DateComponents(
+            year: presentation.year, month: presentation.month, day: marker.day, hour: 12
+        )) {
+            let formatter = PresentationLocale.dateFormatter(template: "d MMMM yyyy", calendar: calendar)
+            formatter.timeZone = calendar.timeZone
+            dateText = formatter.string(from: date)
+        } else {
+            dateText = "\(marker.day).\(presentation.month).\(presentation.year)"
         }
-        let formatter = PresentationLocale.dateFormatter(template: "d MMMM yyyy", calendar: calendar)
-        formatter.timeZone = calendar.timeZone
-        return formatter.string(from: date)
+        return "\(dateText), \(String(localized: "\(marker.count) списаний"))"
     }
 }
 
-/// Pure, width-dependent visual layout. Civil-day X never changes to avoid collisions.
+/// Visual geometry only. Neither date positions nor underlying occurrence counts change.
 struct MonthScheduleRailLayout {
-    struct Cluster: Identifiable {
+    struct Marker: Identifiable {
         let day: Int
         let count: Int
-        let lane: Int
-        let x: CGFloat
-        let span: CGFloat
+        let frame: CGRect
 
         var id: Int { day }
-        var visibleDotCount: Int { min(count, 3) }
     }
 
-    let clusters: [Cluster]
-    let labelDays: [Int]
-    let railY: CGFloat
-    let height: CGFloat
+    struct Label: Identifiable {
+        let day: Int
+        let x: CGFloat
+        let width: CGFloat
+
+        var id: Int { day }
+        var leading: CGFloat { x - width / 2 }
+        var trailing: CGFloat { x + width / 2 }
+    }
+
     let width: CGFloat
     let daysInMonth: Int
-    private let laneOffsets: [CGFloat]
+    let markers: [Marker]
+    let labels: [Label]
+    let todayFrame: CGRect?
+    let showsToday: Bool
+    let isDrawable: Bool
+
+    // Reserve half of the full-size marker at either endpoint, including when
+    // dense dates require a narrower marker. All dates share this coordinate space.
+    private static let endpointInset: CGFloat = 2.5
+    private static let markerGap: CGFloat = 2
+    private static let labelGap: CGFloat = 6
+    private static let markerMaxHeight: CGFloat = 20
+    private static let todayGap: CGFloat = 4
+    private static let todayHeight: CGFloat = 10
+    private static let todayWidth: CGFloat = 1.5
+    private static let labelBandGap: CGFloat = 4
+
+    var axisWidth: CGFloat { max(0, width - 2 * Self.endpointInset) }
+    var axisY: CGFloat { Self.markerMaxHeight }
+    var labelTop: CGFloat { axisY + Self.todayGap + Self.todayHeight + Self.labelBandGap }
 
     func x(for day: Int) -> CGFloat {
-        guard daysInMonth > 1 else { return 0 }
-        return CGFloat(day - 1) / CGFloat(daysInMonth - 1) * width
+        Self.position(for: day, daysInMonth: daysInMonth, width: width)
     }
 
-    func y(forLane lane: Int) -> CGFloat {
-        railY - laneOffsets[lane]
-    }
-
-    static func make(presentation: MonthSchedulePresentation, width: CGFloat) -> Self {
+    static func make(
+        presentation: MonthSchedulePresentation,
+        width: CGFloat,
+        labelWidths: [Int: CGFloat]
+    ) -> Self {
         let width = max(0, width)
-        let daysInMonth = max(1, presentation.daysInMonth)
+        let days = max(1, presentation.daysInMonth)
         let counts = Dictionary(grouping: presentation.occurrences.map(\.day), by: { $0 })
             .mapValues(\.count)
-        var occupied: [[Cluster]] = []
-        var clusters: [Cluster] = []
-
-        for day in counts.keys.sorted() where (1...daysInMonth).contains(day) {
+        let occupied = counts.keys.filter { (1...days).contains($0) }.sorted()
+        let positions = occupied.map { position(for: $0, daysInMonth: days, width: width) }
+        let smallestSpacing = zip(positions, positions.dropFirst()).map { $1 - $0 }.min()
+        let markerWidth = min(5, max(0, (smallestSpacing ?? 7) - markerGap))
+        let axisY = markerMaxHeight
+        let markers = zip(occupied, positions).map { day, x in
             let count = counts[day, default: 0]
-            let x = daysInMonth > 1
-                ? CGFloat(day - 1) / CGFloat(daysInMonth - 1) * width
-                : 0
-            let dotSpan = CGFloat(min(count, 3) * 8 + max(0, min(count, 3) - 1) * 4)
-            let countSpan = count >= 4 ? CGFloat(String(count).count * 8 + 4) : 0
-            let span = max(dotSpan, countSpan)
+            let height: CGFloat = count == 1 ? markerWidth : count == 2 ? 10 : markerMaxHeight
+            let y = count == 1 ? axisY - height / 2 : axisY - height
+            return Marker(day: day, count: count,
+                          frame: CGRect(x: x - markerWidth / 2, y: y, width: markerWidth, height: height))
+        }
 
-            var lane = 0
-            while lane < occupied.count,
-                  occupied[lane].contains(where: {
-                      abs($0.x - x) < ($0.span + span) / 2 + 4
-                  }) {
-                lane += 1
+        let showsToday = (1...days).contains(presentation.todayDay)
+        let todayFrame = showsToday ? CGRect(
+            x: position(for: presentation.todayDay, daysInMonth: days, width: width) - todayWidth / 2,
+            y: axisY + todayGap, width: todayWidth, height: todayHeight
+        ) : nil
+
+        let candidates = occupied.isEmpty ? (days == 1 ? [1] : [1, days]) : occupied
+        let labels = selectLabels(candidates, daysInMonth: days, width: width, labelWidths: labelWidths)
+        let isDrawable = width >= 2 * endpointInset && markerWidth >= 1 && !labels.isEmpty
+        return Self(width: width, daysInMonth: days, markers: markers, labels: labels,
+                    todayFrame: todayFrame, showsToday: showsToday, isDrawable: isDrawable)
+    }
+
+    private static func position(for day: Int, daysInMonth: Int, width: CGFloat) -> CGFloat {
+        let inset = min(endpointInset, width / 2)
+        guard daysInMonth > 1 else { return width / 2 }
+        return inset + CGFloat(day - 1) / CGFloat(daysInMonth - 1) * (width - 2 * inset)
+    }
+
+    private static func selectLabels(
+        _ days: [Int], daysInMonth: Int, width: CGFloat, labelWidths: [Int: CGFloat]
+    ) -> [Label] {
+        guard let first = days.first, let last = days.last else { return [] }
+        let priority = first == last ? [first] : [first, last] + Array(days.dropFirst().dropLast())
+        var selected: [Label] = []
+        for day in priority {
+            guard let labelWidth = labelWidths[day], labelWidth > 0, labelWidth <= width else {
+                if day == first { return [] }
+                continue
             }
-            if lane == occupied.count { occupied.append([]) }
-
-            let cluster = Cluster(day: day, count: count, lane: lane, x: x, span: span)
-            occupied[lane].append(cluster)
-            clusters.append(cluster)
-        }
-
-        var laneOffsets: [CGFloat] = [0]
-        if occupied.count > 1 {
-            for lane in 1..<occupied.count {
-                let lowerLaneHasCount = occupied[lane - 1].contains { $0.count >= 4 }
-                laneOffsets.append(laneOffsets[lane - 1] + (lowerLaneHasCount ? 28 : 14))
+            let markerX = position(for: day, daysInMonth: daysInMonth, width: width)
+            let labelX = min(width - labelWidth / 2, max(labelWidth / 2, markerX))
+            let candidate = Label(day: day, x: labelX, width: labelWidth)
+            if selected.allSatisfy({ candidate.trailing + labelGap <= $0.leading
+                || $0.trailing + labelGap <= candidate.leading }) {
+                selected.append(candidate)
             }
         }
-        let railY = 24 + (laneOffsets.last ?? 0)
-        let labelCandidates = clusters.isEmpty ? [1, daysInMonth] : clusters.map(\.day)
-        var labelDays: [Int] = []
-        for day in labelCandidates {
-            let x = daysInMonth > 1
-                ? CGFloat(day - 1) / CGFloat(daysInMonth - 1) * width
-                : 0
-            let isSeparated = labelDays.allSatisfy { existing in
-                let existingX = CGFloat(existing - 1) / CGFloat(max(1, daysInMonth - 1)) * width
-                return abs(existingX - x) >= 34
-            }
-            if isSeparated { labelDays.append(day) }
-        }
-        if labelDays.count > 4 {
-            let lastIndex = labelDays.count - 1
-            labelDays = [
-                labelDays[0],
-                labelDays[lastIndex / 3],
-                labelDays[lastIndex * 2 / 3],
-                labelDays[lastIndex],
-            ]
-        }
-
-        return Self(
-            clusters: clusters,
-            labelDays: labelDays,
-            railY: railY,
-            height: railY + 38,
-            width: width,
-            daysInMonth: daysInMonth,
-            laneOffsets: laneOffsets
-        )
+        return selected.sorted { $0.day < $1.day }
     }
 }
