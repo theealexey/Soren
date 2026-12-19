@@ -13,27 +13,33 @@ struct AnalyticsView: View {
     @State private var viewModel: AnalyticsViewModel?
     @State private var scrollWidth: CGFloat?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .largeTitle) private var titleSize = 32
+    @ScaledMetric(relativeTo: .title) private var titleSize = 28
     @ScaledMetric(relativeTo: .largeTitle) private var monthlySize = 40
     @ScaledMetric(relativeTo: .title2) private var annualSize = 22
     @ScaledMetric(relativeTo: .subheadline) private var heroCaptionSize = 14
     @ScaledMetric(relativeTo: .caption) private var metricCaptionSize = 13
+    @ScaledMetric(relativeTo: .footnote) private var metadataSize = 13
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Аналитика")
-                .font(.system(size: titleSize, weight: .semibold))
-                .foregroundStyle(SoftClubColor.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-                .padding(.horizontal, 20)
-                .padding(.top, 16)
-                .padding(.bottom, 16)
-            if let vm = viewModel {
-                analyticsContent(vm)
-            } else {
-                LoadingStateView()
+        ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.lg) {
+                Text("Аналитика")
+                    .font(.system(size: titleSize, weight: .semibold))
+                    .foregroundStyle(SoftClubColor.textPrimary)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, Spacing.lg)
+
+                if let vm = viewModel {
+                    analyticsContent(vm)
+                } else {
+                    LoadingStateView()
+                }
             }
+            .padding(.top, Spacing.sm)
+            .padding(.bottom, Spacing.md)
         }
+        .scrollIndicators(.hidden)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
         .background(SoftClubColor.canvas)
         .task(id: container.refreshIdentity) {
             if viewModel == nil { viewModel = container.makeAnalyticsViewModel() }
@@ -76,137 +82,191 @@ struct AnalyticsView: View {
 
     private func scrollContent(_ vm: AnalyticsViewModel) -> some View {
         let state = vm.screenState
-        return ScrollView {
-            LazyVStack(alignment: .leading, spacing: Spacing.lg) {
-                overviewSection(state)
+        return LazyVStack(alignment: .leading, spacing: Spacing.xl) {
+            overviewSection(state)
 
-                if state.normalizationError != nil {
-                    normalizedSectionUnavailable("Топ подписки")
-                }
-
-                if !state.topItems.isEmpty {
-                    topItemsSection(state)
-                }
-
-                if state.normalizationError != nil {
-                    normalizedSectionUnavailable("По категориям")
-                } else if !state.categoryBreakdown.isEmpty {
-                    categorySection(state)
-                }
-
-                if state.forecastMonths.count == 6 {
-                    forecastSection(state)
-                }
-
-                if !state.annualItems.isEmpty {
-                    annualSection(state)
-                }
-
-                if !state.unusedItems.isEmpty {
-                    unusedSection(state)
-                }
+            if state.normalizationError != nil {
+                normalizedSectionUnavailable("Топ подписки")
             }
-            .padding(.bottom, 16)
+
+            if !state.topItems.isEmpty {
+                topItemsSection(state)
+            }
+
+            if state.normalizationError != nil {
+                normalizedSectionUnavailable("По категориям")
+            } else if !state.categoryBreakdown.isEmpty {
+                categorySection(state)
+            }
+
+            if state.forecastMonths.count == 6 {
+                forecastSection(state)
+            }
+
+            if !state.annualItems.isEmpty {
+                annualSection(state)
+            }
+
+            if !state.unusedItems.isEmpty {
+                unusedSection(state)
+            }
         }
-        .scrollIndicators(.hidden)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
     }
 
     // MARK: - 1. Overview
 
     private func overviewSection(_ state: AnalyticsScreenState) -> some View {
-        AnalyticsSurface(inset: Spacing.lg) {
-            VStack(alignment: .leading, spacing: Spacing.sm) {
+        AnalyticsSurface(inset: Spacing.lg, isHero: true) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text("analytics.recurringCost")
                     .font(.system(size: heroCaptionSize, weight: .medium))
                     .foregroundStyle(SoftClubColor.textSecondary)
 
                 overviewCards(state)
+                    .padding(.top, Spacing.sm)
 
-                aggregationStatus(state.monthlyAggregation)
+                heroDiagnostics(state)
 
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    metricChip(
-                        icon: "repeat",
-                        text: state.includedCountLabel()
-                    )
-
-                    if state.summary.activeTrialCount > 0 {
-                        metricChip(
-                            icon: "clock",
-                            text: RecurringItemFormatter.trialCountLabel(count: state.summary.activeTrialCount)
-                        )
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: Spacing.sm) {
+                        heroMetadata(state)
                     }
-
-                    if !state.unusedItems.isEmpty {
-                        metricChip(
-                            icon: "exclamationmark.circle",
-                            value: "\(state.unusedItems.count)",
-                            label: String(localized: "неиспользуемых"),
-                            isWarning: true
-                        )
+                    .fixedSize(horizontal: true, vertical: false)
+                    VStack(alignment: .leading, spacing: Spacing.xs) {
+                        heroMetadata(state)
                     }
                 }
+                .font(.system(size: metadataSize))
+                .foregroundStyle(SoftClubColor.textSecondary)
+                .padding(.top, Spacing.md)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(minHeight: 152)
         .padding(.horizontal, Spacing.lg)
     }
 
+    @ViewBuilder
+    private func heroMetadata(_ state: AnalyticsScreenState) -> some View {
+        Text(verbatim: state.includedCountLabel())
+        if state.summary.activeTrialCount > 0 {
+            Text(verbatim: RecurringItemFormatter.trialCountLabel(count: state.summary.activeTrialCount))
+        }
+        if !state.unusedItems.isEmpty {
+            HStack(spacing: Spacing.xxs) {
+                Text(verbatim: "\(state.unusedItems.count)")
+                    .fontWeight(.medium)
+                Text(String(localized: "неиспользуемых"))
+            }
+            .accessibilityElement(children: .combine)
+        }
+    }
+
     private func overviewCards(_ state: AnalyticsScreenState) -> some View {
-        ViewThatFits(in: .horizontal) {
+        let failed = state.normalizationError != nil
+        let amountWidth = scrollWidth.map { $0 - 4 * Spacing.lg }
+        return ViewThatFits(in: .horizontal) {
             if !dynamicTypeSize.isAccessibilitySize {
-                HStack(alignment: .bottom, spacing: 20) {
-                    heroMetric(
-                        state.monthlyAggregation, title: "В месяц", size: monthlySize,
-                        failed: state.normalizationError != nil
-                    )
-                    .layoutPriority(1)
-                    .fixedSize(horizontal: true, vertical: true)
-                    Spacer(minLength: 0)
-                    heroMetric(
-                        state.annualAggregation, title: "В год", size: annualSize,
-                        failed: state.normalizationError != nil
-                    )
-                    .fixedSize(horizontal: true, vertical: true)
+                Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: Spacing.xs) {
+                    GridRow(alignment: .firstTextBaseline) {
+                        heroCaption("В месяц")
+                            .gridColumnAlignment(.leading)
+                        Spacer(minLength: Spacing.lg)
+                            .gridCellUnsizedAxes(.vertical)
+                        heroCaption("В год")
+                            .gridColumnAlignment(.trailing)
+                    }
+                    GridRow(alignment: .firstTextBaseline) {
+                        heroAmount(state.monthlyAggregation, size: monthlySize, failed: failed)
+                        Spacer(minLength: Spacing.lg)
+                            .gridCellUnsizedAxes(.vertical)
+                        heroAmount(state.annualAggregation, size: annualSize, failed: failed)
+                    }
+                }
+                .accessibilityRepresentation {
+                    VStack {
+                        heroMetric(state.monthlyAggregation, title: "В месяц", size: monthlySize, failed: failed)
+                        heroMetric(state.annualAggregation, title: "В год", size: annualSize, failed: failed)
+                    }
                 }
             }
-            VStack(alignment: .leading, spacing: 16) {
-                let amountWidth = scrollWidth.map { $0 - 4 * Spacing.lg }
-                heroMetric(
-                    state.monthlyAggregation, title: "В месяц", size: monthlySize,
-                    failed: state.normalizationError != nil, fittingWidth: amountWidth)
-                heroMetric(
-                    state.annualAggregation, title: "В год", size: annualSize,
-                    failed: state.normalizationError != nil, fittingWidth: amountWidth)
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                heroMetric(state.monthlyAggregation, title: "В месяц", size: monthlySize,
+                           failed: failed, fittingWidth: amountWidth)
+                heroMetric(state.annualAggregation, title: "В год", size: annualSize,
+                           failed: failed, fittingWidth: amountWidth)
             }
         }
+    }
+
+    private func heroCaption(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .font(.system(size: metricCaptionSize))
+            .foregroundStyle(SoftClubColor.textSecondary)
     }
 
     private func heroMetric(
         _ aggregation: RecurringSpendAggregationResult?, title: LocalizedStringKey,
         size: CGFloat, failed: Bool, fittingWidth: CGFloat? = nil
     ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.system(size: metricCaptionSize)).foregroundStyle(
-                SoftClubColor.textSecondary)
-            if let total = aggregation?.total {
-                RecurringCostAmount(
-                    value: NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode),
-                    font: .monospacedDigitSystemFont(ofSize: size, weight: .regular),
-                    fittingWidth: fittingWidth
-                )
-                .foregroundStyle(SoftClubColor.textPrimary)
-                if case .partial = aggregation {
-                    Text("Частично").font(.caption).foregroundStyle(SoftClubColor.textSecondary)
-                }
-            } else {
-                Text(verbatim: failed ? String(localized: "normalization.unavailable") : "—")
-                    .font(.body).foregroundStyle(SoftClubColor.textSecondary)
-            }
+        VStack(alignment: .leading, spacing: Spacing.xs) {
+            heroCaption(title)
+            heroAmount(aggregation, size: size, failed: failed, fittingWidth: fittingWidth)
         }
         .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func heroAmount(
+        _ aggregation: RecurringSpendAggregationResult?, size: CGFloat,
+        failed: Bool, fittingWidth: CGFloat? = nil
+    ) -> some View {
+        if let total = aggregation?.total {
+            RecurringCostAmount(
+                value: NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode),
+                font: .monospacedDigitSystemFont(ofSize: size, weight: .regular),
+                fittingWidth: fittingWidth
+            )
+            .foregroundStyle(SoftClubColor.textPrimary)
+        } else {
+            Text(verbatim: failed ? String(localized: "normalization.unavailable") : "—")
+                .font(.body)
+                .foregroundStyle(SoftClubColor.textSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private func heroDiagnostics(_ state: AnalyticsScreenState) -> some View {
+        let monthly = state.monthlyAggregation
+        let annual = state.annualAggregation
+        let sharedDiagnostics = monthly?.isComplete == annual?.isComplete
+            && (monthly?.total == nil) == (annual?.total == nil)
+            && monthly?.missingCurrencyCodes == annual?.missingCurrencyCodes
+            && monthly?.rateMetadata == annual?.rateMetadata
+        let showsMonthlyStatus = hasAggregationStatus(monthly)
+        let showsAnnualStatus = !sharedDiagnostics && hasAggregationStatus(annual)
+
+        if showsMonthlyStatus || showsAnnualStatus {
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                if showsMonthlyStatus {
+                    if !sharedDiagnostics {
+                        heroCaption("В месяц")
+                    }
+                    aggregationStatus(monthly)
+                }
+                if showsAnnualStatus {
+                    heroCaption("В год")
+                    aggregationStatus(annual)
+                }
+            }
+            .padding(.top, Spacing.sm)
+        }
+    }
+
+    private func hasAggregationStatus(_ aggregation: RecurringSpendAggregationResult?) -> Bool {
+        guard let aggregation else { return false }
+        if !aggregation.isComplete { return true }
+        if case .stale = aggregation.rateMetadata?.freshness { return true }
+        return false
     }
 
     private func normalizedSectionUnavailable(_ title: String) -> some View {
@@ -229,10 +289,10 @@ struct AnalyticsView: View {
                 VStack(alignment: .leading, spacing: Spacing.xxxs) {
                     Text(String(localized: "Частично"))
                         .font(.footnote)
-                        .foregroundStyle(ColorTokens.warningForeground)
+                        .foregroundStyle(SoftClubColor.textSecondary)
                     Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
                         .font(.footnote)
-                        .foregroundStyle(ColorTokens.warningForeground)
+                        .foregroundStyle(SoftClubColor.textSecondary)
                     staleRateLabel(metadata)
                 }
 
@@ -257,59 +317,8 @@ struct AnalyticsView: View {
         if let metadata, case .stale = metadata.freshness {
             Text(String(localized: "По сохранённому курсу"))
                 .font(.footnote)
-                .foregroundStyle(ColorTokens.warningForeground)
+                .foregroundStyle(SoftClubColor.textSecondary)
         }
-    }
-
-    /// Two-part chip: bold numeric value + regular noun label (e.g. "5 активных").
-    private func metricChip(
-        icon: String,
-        value: String,
-        label: String,
-        isWarning: Bool = false
-    ) -> some View {
-        HStack(spacing: Spacing.xxs) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .accessibilityHidden(true)
-            Text(verbatim: value)
-                .font(.system(.caption, weight: .medium))
-            Text(verbatim: label)
-                .font(.caption)
-        }
-        .foregroundStyle(isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary)
-        .padding(.horizontal, Spacing.sm)
-        .padding(.vertical, Spacing.xxs)
-        .background(
-            (isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary).opacity(0.1),
-            in: Capsule()
-        )
-        .accessibilityElement(children: .combine)
-    }
-
-    /// Single-text chip: icon + one pre-composed localized string (e.g. "3 пробных").
-    /// Use when the localized string already encodes count and noun together via CLDR
-    /// plural rules, so no separate label field is needed.
-    private func metricChip(
-        icon: String,
-        text: String,
-        isWarning: Bool = false
-    ) -> some View {
-        HStack(spacing: Spacing.xxs) {
-            Image(systemName: icon)
-                .font(.system(size: 12, weight: .medium))
-                .accessibilityHidden(true)
-            Text(verbatim: text)
-                .font(.system(.caption, weight: .medium))
-        }
-        .foregroundStyle(isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary)
-        .padding(.horizontal, Spacing.sm)
-        .padding(.vertical, Spacing.xxs)
-        .background(
-            (isWarning ? ColorTokens.warningForeground : ColorTokens.textSecondary).opacity(0.1),
-            in: Capsule()
-        )
-        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 2. Spending Forecast
@@ -724,17 +733,25 @@ private struct AnalyticsForecastChart: View {
 }
 
 private struct AnalyticsSurface<Content: View>: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var contrast
-    @ScaledMetric(relativeTo: .headline) private var headingSize = 18
+    @ScaledMetric(relativeTo: .title3) private var headingSize = 20
     var title: String? = nil
-    var inset: CGFloat = 16
+    var inset: CGFloat = Spacing.md
+    var isHero = false
     @ViewBuilder var content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let shape = RoundedRectangle(cornerRadius: isHero ? 24 : 20, style: .continuous)
+        let opaque = reduceTransparency || contrast == .increased
+        let isDark = colorScheme == .dark
+        let highlightOpacity = isDark ? 0.06 : 0.04
+        let shadowColor = isDark ? ShadowTokens.md.color : ShadowTokens.sm.color
+
+        VStack(alignment: .leading, spacing: Spacing.sm) {
             if let title {
                 Text(title).font(.system(size: headingSize, weight: .semibold))
-                    .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                     .layoutPriority(1)
                     .foregroundStyle(SoftClubColor.textPrimary)
@@ -744,12 +761,24 @@ private struct AnalyticsSurface<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(inset)
-        .background(SoftClubColor.surface, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background {
+            shape.fill(isHero ? SoftClubColor.elevatedSurface : SoftClubColor.surface)
+                .overlay {
+                    if isHero && !opaque {
+                        shape.fill(LinearGradient(
+                            colors: [SoftClubColor.textPrimary.opacity(highlightOpacity), .clear],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ))
+                    }
+                }
+                .shadow(color: isHero && !opaque ? shadowColor : .clear,
+                        radius: isDark ? 10 : 12, x: 0, y: isDark ? 4 : 5)
+        }
         .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(
-                    contrast == .increased ? SoftClubColor.textSecondary : SoftClubColor.subtleBorder,
-                    lineWidth: contrast == .increased ? 1 : 0.5)
+            if isHero || opaque {
+                shape.strokeBorder(SoftClubColor.subtleBorder, lineWidth: contrast == .increased ? 1 : 0.5)
+            }
         }
     }
 }
