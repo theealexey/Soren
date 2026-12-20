@@ -132,6 +132,8 @@ final class AnalyticsNativePresentationTests: XCTestCase {
 @Suite("Analytics currency aggregation")
 @MainActor
 struct AnalyticsCurrencyAggregationTests {
+    private let sourceIdentity = AnalyticsViewModel.SourceIdentity(itemsVersion: 0, temporalRevision: 0)
+
     @Test("Forecast labels preserve positive fractional money", arguments: ["0.01", "0.0001", "124", "1000000.25"])
     func forecastLabelPrecision(source: String) throws {
         let value = try #require(Decimal(string: source, locale: Locale(identifier: "en_US_POSIX")))
@@ -362,24 +364,45 @@ struct AnalyticsCurrencyAggregationTests {
     private actor ControlledExchangeRateProvider: ExchangeRateProvider {
         private var requestCount = 0
         private var pending: [Int: CheckedContinuation<ExchangeRateSnapshot, Error>] = [:]
+        private var requestWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+        private var terminalSnapshot: ExchangeRateSnapshot?
 
         func latestSnapshot() async throws -> ExchangeRateSnapshot {
             let index = requestCount
             requestCount += 1
             return try await withCheckedThrowingContinuation { continuation in
-                pending[index] = continuation
+                if let terminalSnapshot {
+                    continuation.resume(returning: terminalSnapshot)
+                } else {
+                    pending[index] = continuation
+                }
+                for count in requestWaiters.keys.filter({ $0 <= requestCount }) {
+                    requestWaiters.removeValue(forKey: count)?.forEach { $0.resume() }
+                }
             }
         }
 
         func waitForRequests(_ expectedCount: Int) async {
-            while requestCount < expectedCount {
-                await Task.yield()
+            guard requestCount < expectedCount else { return }
+            await withCheckedContinuation { continuation in
+                requestWaiters[expectedCount, default: []].append(continuation)
             }
         }
 
         func succeedRequest(at index: Int, with snapshot: ExchangeRateSnapshot) {
             pending.removeValue(forKey: index)?.resume(returning: snapshot)
         }
+
+        func succeedAllRequests(with snapshot: ExchangeRateSnapshot) {
+            terminalSnapshot = snapshot
+            let continuations = pending.values
+            pending.removeAll()
+            for continuation in continuations {
+                continuation.resume(returning: snapshot)
+            }
+        }
+
+        func isPending(_ index: Int) -> Bool { pending[index] != nil }
 
         func requests() -> Int { requestCount }
     }
@@ -1444,4 +1467,222 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(vm.screenState.forecastMonths.allSatisfy { $0.aggregation.isComplete == false })
         #expect(repository.allReads == 2)
     }
+
+    @Test("Reload reads changed subscriptions, reporting currency and forecast without unnecessary FX")
+    func pullRefreshReloadsSourceAndPreferences() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = RecordingExchangeRateProvider(responses: [])
+        let original = try scheduledItem(amount: 100)
+        let repository = ForecastRepository([original])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        await vm.refresh(sourceIdentity: sourceIdentity)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 100)
+
+        let replacement = try scheduledItem(amount: 250, currency: "USD")
+        repository.items = [replacement]
+        fixture.save(currencyCode: "USD")
+        await vm.refresh(sourceIdentity: sourceIdentity)
+
+        #expect(vm.screenState.defaultCurrency == "USD")
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 250)
+        #expect(vm.screenState.annualAggregation?.total?.amount == 3_000)
+        #expect(vm.screenState.topItems.map(\.id) == [replacement.id])
+        #expect(vm.screenState.categoryBreakdown.map(\.monthlyTotal) == [250])
+        #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 250, count: 6))
+        #expect(repository.allReads == 4)
+        #expect(await provider.requests() == 0)
+    }
+
+    @Test("Refresh and concurrent caller await one delayed FX result")
+    func pullRefreshConcurrentCallersAwaitFX() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        var ownerFinished = false
+        let owner = Task {
+            await vm.refresh(sourceIdentity: sourceIdentity)
+            ownerFinished = true
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+        }
+        await provider.waitForRequests(1)
+        #expect(!ownerFinished)
+        #expect(vm.screenState.monthlyAggregation?.total == nil)
+
+        let revision = vm.aggregationRevision
+        let (entered, entry) = AsyncStream<Void>.makeStream()
+        var joinedFinished = false
+        let joined = Task {
+            entry.yield(())
+            entry.finish()
+            await vm.refreshCurrencyAggregation(revision: revision)
+            joinedFinished = true
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+        }
+        var iterator = entered.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(!joinedFinished)
+        #expect(!ownerFinished)
+        await provider.succeedAllRequests(with: snapshot())
+        await owner.value
+        await joined.value
+
+        #expect(ownerFinished && joinedFinished)
+        #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 900, count: 6))
+        #expect(await provider.requests() == 1)
+    }
+
+    @Test("Concurrent public refresh calls share one reload and FX result")
+    func concurrentPublicRefreshesCoalesce() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        let first = Task { await vm.refresh(sourceIdentity: sourceIdentity) }
+        await provider.waitForRequests(1)
+        let revision = vm.aggregationRevision
+
+        let (entered, entry) = AsyncStream<Void>.makeStream()
+        let second = Task {
+            entry.yield(())
+            entry.finish()
+            await vm.refresh(sourceIdentity: sourceIdentity)
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+        }
+        var iterator = entered.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(vm.aggregationRevision == revision)
+        #expect(repository.allReads == 2)
+
+        await provider.succeedAllRequests(with: snapshot())
+        await first.value
+        await second.value
+        #expect(await provider.requests() == 1)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+
+        repository.items = try [scheduledItem(amount: 20, currency: "USD")]
+        await vm.refresh(sourceIdentity: sourceIdentity)
+        #expect(vm.aggregationRevision > revision)
+        #expect(repository.allReads == 4)
+        #expect(await provider.requests() == 2)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 1_800)
+    }
+
+    @Test("Cancelling the initiating waiter preserves FX for a remaining waiter")
+    func cancellingInitiatorPreservesSharedFX() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        let first = Task { await vm.refresh(sourceIdentity: sourceIdentity) }
+        await provider.waitForRequests(1)
+        let revision = vm.aggregationRevision
+
+        let (entered, entry) = AsyncStream<Void>.makeStream()
+        var secondFinished = false
+        let second = Task {
+            entry.yield(())
+            entry.finish()
+            await vm.refreshCurrencyAggregation(revision: revision)
+            secondFinished = true
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+        }
+        var iterator = entered.makeAsyncIterator()
+        _ = await iterator.next()
+        first.cancel()
+        await first.value
+        #expect(!secondFinished)
+        #expect(await provider.isPending(0))
+
+        await provider.succeedAllRequests(with: snapshot())
+        await second.value
+        #expect(secondFinished)
+        #expect(await provider.requests() == 1)
+        #expect(repository.allReads == 2)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+    }
+
+    @Test("Superseded refresh finishes before late FX and cannot publish obsolete results", arguments: [false, true])
+    func pullRefreshSupersededOrCancelled(cancelFirst: Bool) async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        let obsolete = Task {
+            await vm.refresh(sourceIdentity: sourceIdentity)
+            #expect(await provider.isPending(0))
+        }
+        await provider.waitForRequests(1)
+        if cancelFirst { obsolete.cancel() }
+        let oldRevision = vm.aggregationRevision
+        repository.items = try [scheduledItem(amount: 20, currency: "USD")]
+        let updatedIdentity = AnalyticsViewModel.SourceIdentity(itemsVersion: 1, temporalRevision: 0)
+        let replacement = Task { await vm.refresh(sourceIdentity: updatedIdentity) }
+        await provider.waitForRequests(2)
+        #expect(vm.aggregationRevision > oldRevision)
+        #expect(repository.allReads == 4)
+
+        await provider.succeedRequest(at: 1, with: snapshot(rubRate: 100))
+        await replacement.value
+        await provider.succeedRequest(at: 0, with: snapshot(rubRate: 50))
+        await obsolete.value
+
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 2_000)
+        #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 2_000, count: 6))
+        #expect(await provider.requests() == 2)
+    }
+
+    @Test("Partial, unavailable and stale FX terminate refresh with truthful diagnostics", arguments: ["partial", "unavailable", "stale"])
+    func pullRefreshTerminalDiagnostics(kind: String) async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let subscriptions: [RecurringItem]
+        let response: RateResponse
+        switch kind {
+        case "partial":
+            subscriptions = try [scheduledItem(amount: 500), scheduledItem(amount: 10, currency: "GBP")]
+            response = .success(snapshot())
+        case "unavailable":
+            subscriptions = try [scheduledItem(amount: 10, currency: "GBP")]
+            response = .failure(.unavailable)
+        default:
+            subscriptions = try [scheduledItem(amount: 10, currency: "USD")]
+            response = .success(snapshot(freshness: .stale(age: 28_800)))
+        }
+        let provider = RecordingExchangeRateProvider(responses: [response])
+        let vm = try scheduledViewModel(ForecastRepository(subscriptions), preferences: fixture.repository, provider: provider)
+        await vm.refresh(sourceIdentity: sourceIdentity)
+        await vm.refreshCurrencyAggregation(revision: vm.aggregationRevision)
+
+        switch kind {
+        case "partial":
+            guard case let .partial(total, codes, _) = vm.screenState.monthlyAggregation else {
+                Issue.record("Expected partial aggregation")
+                return
+            }
+            #expect(total.amount == 500)
+            #expect(codes == ["GBP"])
+            #expect(vm.screenState.monthlyProjections.isEmpty)
+        case "unavailable":
+            guard case let .unavailable(_, codes, _, _) = vm.screenState.monthlyAggregation else {
+                Issue.record("Expected unavailable aggregation")
+                return
+            }
+            #expect(codes == ["GBP"])
+            #expect(vm.screenState.monthlyAggregation?.total == nil)
+            #expect(vm.screenState.monthlyProjections.isEmpty)
+        default:
+            #expect(vm.screenState.monthlyAggregation?.isComplete == true)
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
+            #expect(vm.screenState.monthlyAggregation?.rateMetadata?.freshness == .stale(age: 28_800))
+            #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 900, count: 6))
+        }
+        #expect(await provider.requests() == 1)
+    }
+
 }

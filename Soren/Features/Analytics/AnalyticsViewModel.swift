@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Monthly Projection
 
@@ -89,12 +90,17 @@ struct TopSpendRowModel: Identifiable {
 @MainActor @Observable
 final class AnalyticsViewModel {
 
+    struct SourceIdentity: Equatable {
+        let itemsVersion: Int
+        let temporalRevision: Int
+    }
+
     // MARK: - State
 
     private(set) var screenState: AnalyticsScreenState = .empty
     private(set) var isLoaded = false
     private(set) var error: Error?
-    /// Drives one cancellable SwiftUI task per Analytics calculation.
+    /// Identifies the current calculation and invalidates obsolete rate results.
     private(set) var aggregationRevision = 0
 
     // MARK: - Dependencies
@@ -111,8 +117,12 @@ final class AnalyticsViewModel {
     private var forecast: [AnalyticsForecastMonth] = []
     private var calculationToday: CivilDate?
     private var reportingCurrencyCode = UserPreferences.default.defaultCurrencyCode
-    private var exchangeRateSnapshot: ExchangeRateSnapshot?
-    private var inFlightRevision: Int?
+    @ObservationIgnored private var refreshSourceIdentity: SourceIdentity?
+    @ObservationIgnored private var aggregationTask: Task<Void, Never>?
+    @ObservationIgnored private var aggregationWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    // Cancellation handlers can run off the main actor, before their cleanup runs.
+    @ObservationIgnored private var activeAggregationWaiters = OSAllocatedUnfairLock(initialState: Set<UUID>())
+    @ObservationIgnored private var aggregationFinished = false
     private var normalizedProjections: [RecurringSpendProjection] = []
 
     // MARK: - Stable Calculation Context
@@ -150,8 +160,12 @@ final class AnalyticsViewModel {
     func load(forceReload: Bool = false) {
         guard !isLoaded || forceReload else { return }
 
+        aggregationTask?.cancel()
+        finishCurrencyAggregation(revision: aggregationRevision)
         aggregationRevision += 1
-        exchangeRateSnapshot = nil
+        refreshSourceIdentity = nil
+        activeAggregationWaiters = OSAllocatedUnfairLock(initialState: Set<UUID>())
+        aggregationFinished = false
         error = nil
 
         do {
@@ -175,33 +189,76 @@ final class AnalyticsViewModel {
         load(forceReload: forceReload)
     }
 
-    /// Fetches at most one shared snapshot concurrently for the active Analytics revision.
-    /// Every monetary grouping is then rebuilt from that exact snapshot.
+    /// Share a pending refresh of the same source, or reload for a new refresh.
+    func refresh(sourceIdentity: SourceIdentity) async {
+        guard !Task.isCancelled else { return }
+        if refreshSourceIdentity != sourceIdentity || aggregationTask == nil
+            || activeAggregationWaiters.withLock({ $0.isEmpty }) {
+            load(forceReload: true)
+            refreshSourceIdentity = sourceIdentity
+        }
+        await refreshCurrencyAggregation(revision: aggregationRevision)
+    }
+
+    /// One rate operation per revision, with all callers waiting for its terminal result.
     func refreshCurrencyAggregation(revision: Int) async {
         guard revision == aggregationRevision,
-              exchangeRateSnapshot == nil,
-              currentCalculationRequiresExchangeRates(),
-              inFlightRevision != revision
+              !Task.isCancelled,
+              !aggregationFinished,
+              error == nil,
+              currentCalculationRequiresExchangeRates()
         else { return }
 
-        inFlightRevision = revision
-        defer {
-            if inFlightRevision == revision {
-                inFlightRevision = nil
+        let activeWaiters = activeAggregationWaiters
+        let waiterID = UUID()
+        activeWaiters.withLock { _ = $0.insert(waiterID) }
+        if aggregationTask == nil {
+            aggregationTask = Task { [weak self, exchangeRateProvider] in
+                defer { self?.finishCurrencyAggregation(revision: revision) }
+                guard !Task.isCancelled, activeWaiters.withLock({ !$0.isEmpty }) else { return }
+                do {
+                    let snapshot = try await exchangeRateProvider.latestSnapshot()
+                    guard let self, !Task.isCancelled, revision == self.aggregationRevision,
+                          activeWaiters.withLock({ !$0.isEmpty }),
+                          let calculationToday = self.calculationToday else { return }
+                    self.rebuildScreenState(snapshot: snapshot, today: calculationToday)
+                } catch {
+                    // The no-snapshot state already represents missing rates truthfully.
+                }
             }
         }
 
-        do {
-            let snapshot = try await exchangeRateProvider.latestSnapshot()
-            guard !Task.isCancelled, revision == aggregationRevision,
-                  let calculationToday else { return }
-            exchangeRateSnapshot = snapshot
-            rebuildScreenState(snapshot: snapshot, today: calculationToday)
-        } catch is CancellationError {
-            return
-        } catch {
-            // The no-snapshot state is already truthful: foreign values remain
-            // missing instead of being added as raw numbers in reporting currency.
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                guard !Task.isCancelled, revision == aggregationRevision, !aggregationFinished else {
+                    continuation.resume()
+                    return
+                }
+                aggregationWaiters[waiterID] = continuation
+            }
+        } onCancel: {
+            // Mark this waiter inactive immediately, even before main-actor cleanup.
+            activeWaiters.withLock { _ = $0.remove(waiterID) }
+            Task { @MainActor [weak self] in
+                guard let self, revision == self.aggregationRevision else { return }
+                self.aggregationWaiters.removeValue(forKey: waiterID)?.resume()
+                if activeWaiters.withLock({ $0.isEmpty }) {
+                    self.aggregationTask?.cancel()
+                    self.finishCurrencyAggregation(revision: revision)
+                }
+            }
+        }
+    }
+
+    private func finishCurrencyAggregation(revision: Int) {
+        guard revision == aggregationRevision else { return }
+        aggregationFinished = true
+        aggregationTask = nil
+        activeAggregationWaiters.withLock { $0.removeAll() }
+        let waiters = aggregationWaiters.values
+        aggregationWaiters.removeAll()
+        for waiter in waiters {
+            waiter.resume()
         }
     }
 

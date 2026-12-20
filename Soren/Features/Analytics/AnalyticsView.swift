@@ -42,9 +42,21 @@ struct AnalyticsView: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
         .background(SoftClubColor.canvas)
         .task(id: container.refreshIdentity) {
-            if viewModel == nil { viewModel = container.makeAnalyticsViewModel() }
-            viewModel?.load(forceReload: true)
+            await refresh()
         }
+        .refreshable {
+            await refresh()
+        }
+    }
+
+    private func refresh() async {
+        guard !Task.isCancelled else { return }
+        if viewModel == nil { viewModel = container.makeAnalyticsViewModel() }
+        let identity = container.refreshIdentity
+        await viewModel?.refresh(sourceIdentity: .init(
+            itemsVersion: identity.itemsVersion,
+            temporalRevision: identity.temporalRevision
+        ))
     }
 
     // MARK: - Content
@@ -54,7 +66,7 @@ struct AnalyticsView: View {
         Group {
             if vm.error != nil {
                 ErrorStateView(message: "Не удалось загрузить данные") {
-                    vm.load(forceReload: true)
+                    Task { await refresh() }
                 }
             } else if !vm.isLoaded {
                 LoadingStateView()
@@ -63,10 +75,6 @@ struct AnalyticsView: View {
             } else {
                 scrollContent(vm)
             }
-        }
-        .task(id: vm.aggregationRevision) {
-            let revision = vm.aggregationRevision
-            await vm.refreshCurrencyAggregation(revision: revision)
         }
     }
 
