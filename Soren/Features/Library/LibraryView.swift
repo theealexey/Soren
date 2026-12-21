@@ -11,7 +11,8 @@ struct LibraryView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
-    @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .title) private var titleSize: CGFloat = 28
+    @ScaledMetric(relativeTo: .subheadline) private var sectionTitleSize: CGFloat = 15
     @State private var viewModel: LibraryViewModel?
     @State private var pendingDeleteItem: RecurringItem?
 
@@ -78,18 +79,16 @@ struct LibraryView: View {
 
     @ToolbarContentBuilder
     private var libraryToolbar: some ToolbarContent {
-        if #available(iOS 26, *) {
-            if !dynamicTypeSize.isAccessibilitySize {
+        if !dynamicTypeSize.isAccessibilitySize {
+            if #available(iOS 26, *) {
                 ToolbarItem(placement: .topBarLeading) { rootTitle }
                     .sharedBackgroundVisibility(.hidden)
-            }
-            ToolbarItem(placement: .topBarTrailing) { addButton }
-                .sharedBackgroundVisibility(.hidden)
-        } else {
-            if !dynamicTypeSize.isAccessibilitySize {
+                ToolbarItem(placement: .topBarTrailing) { addButton }
+                    .sharedBackgroundVisibility(.hidden)
+            } else {
                 ToolbarItem(placement: .topBarLeading) { rootTitle }
+                ToolbarItem(placement: .topBarTrailing) { addButton }
             }
-            ToolbarItem(placement: .topBarTrailing) { addButton }
         }
     }
 
@@ -101,8 +100,21 @@ struct LibraryView: View {
                 horizontal: !dynamicTypeSize.isAccessibilitySize,
                 vertical: dynamicTypeSize.isAccessibilitySize
             )
-            .frame(minHeight: 48, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
+    }
+
+    private var accessibilityHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.sm) {
+                rootTitle.fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 0)
+                addButton
+            }
+            VStack(alignment: .leading, spacing: Spacing.xs) {
+                rootTitle
+                addButton.frame(maxWidth: .infinity, alignment: .trailing)
+            }
+        }
     }
 
     private var addButton: some View {
@@ -114,7 +126,7 @@ struct LibraryView: View {
                 .labelStyle(.iconOnly)
                 .font(.system(size: 22, weight: .medium))
                 .foregroundStyle(SoftClubColor.textPrimary)
-                .frame(width: 48, height: 48)
+                .frame(width: 44, height: 44)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
@@ -151,7 +163,7 @@ struct LibraryView: View {
         if dynamicTypeSize.isAccessibilitySize {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    rootTitle
+                    accessibilityHeader
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
                     content()
@@ -178,7 +190,7 @@ struct LibraryView: View {
         }
         .searchable(
             text: $vm.searchText,
-            placement: .navigationBarDrawer(displayMode: .always),
+            placement: .navigationBarDrawer(displayMode: .automatic),
             prompt: Text("Поиск подписок")
         )
 
@@ -201,7 +213,7 @@ struct LibraryView: View {
                     trailing: 20
                 ))
 
-            if vm.filteredItems.isEmpty {
+            if vm.sections.allSatisfy({ $0.items.isEmpty }) {
                 noResults(vm)
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
@@ -216,6 +228,7 @@ struct LibraryView: View {
             }
         }
         .listStyle(.plain)
+        .environment(\.defaultMinListRowHeight, 0)
         .listSectionSpacing(.compact)
         .contentMargins(.top, 0, for: .scrollContent)
         .contentMargins(.bottom, 24, for: .scrollContent)
@@ -230,12 +243,11 @@ struct LibraryView: View {
     private func collectionHeader(_ vm: LibraryViewModel) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             if dynamicTypeSize.isAccessibilitySize {
-                rootTitle
+                accessibilityHeader
             }
             collectionControls(vm)
             summary(vm)
         }
-        .padding(.top, 12)
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .overlay(alignment: .bottom) {
@@ -254,7 +266,8 @@ struct LibraryView: View {
             ForEach(Array(section.items.enumerated()), id: \.element.id) { index, item in
                 subscriptionButton(
                     item,
-                    showsSeparator: index < section.items.count - 1
+                    showsSeparator: index < section.items.count - 1,
+                    showsPausedStatus: section.id != LibraryViewModel.StatusFilter.paused.rawValue
                 )
             }
         }
@@ -262,23 +275,24 @@ struct LibraryView: View {
 
     private func sectionLabel(_ title: String) -> some View {
         Text(verbatim: title)
-            .font(.footnote.weight(.semibold))
+            .font(.system(size: sectionTitleSize, weight: .semibold))
             .foregroundStyle(SoftClubColor.textSecondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityAddTraits(.isHeader)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .listRowInsets(EdgeInsets(
-                top: 12,
+                top: Spacing.md,
                 leading: 20,
-                bottom: 6,
+                bottom: Spacing.xs,
                 trailing: 20
             ))
     }
 
     private func subscriptionButton(
         _ item: RecurringItem,
-        showsSeparator: Bool
+        showsSeparator: Bool,
+        showsPausedStatus: Bool
     ) -> some View {
         Button {
             navigateToItem(item)
@@ -286,7 +300,8 @@ struct LibraryView: View {
             LibrarySubscriptionRow(
                 item: item,
                 chargeDateLabel: viewModel?.nextChargeLabel(for: item)
-                    ?? String(localized: "library.nextCharge.unavailable")
+                    ?? String(localized: "library.nextCharge.unavailable"),
+                showsPausedStatus: showsPausedStatus
             )
         }
         .buttonStyle(.plain)
@@ -328,18 +343,16 @@ struct LibraryView: View {
         }
     }
 
-    @ViewBuilder
     private func collectionControlLayout(_ vm: LibraryViewModel) -> some View {
-        if dynamicTypeSize.isAccessibilitySize {
-            VStack(alignment: .leading, spacing: 8) {
-                filterMenu(vm)
-                sortMenu(vm)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                filterMenu(vm).fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: Spacing.xs)
+                sortMenu(vm).fixedSize(horizontal: true, vertical: false)
             }
-        } else {
-            HStack(spacing: 8) {
-                filterMenu(vm)
-                sortMenu(vm)
-                Spacer(minLength: 0)
+            VStack(spacing: Spacing.xs) {
+                filterMenu(vm).frame(maxWidth: .infinity, alignment: .leading)
+                sortMenu(vm).frame(maxWidth: .infinity, alignment: .trailing)
             }
         }
     }
@@ -363,21 +376,9 @@ struct LibraryView: View {
                 .accessibilityAddTraits(filter == vm.activeFilter ? .isSelected : [])
             }
         } label: {
-            Label {
-                Text(verbatim: vm.activeFilter.title)
-            } icon: {
-                Image(systemName: "line.3.horizontal.decrease")
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(SoftClubColor.textSecondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .frame(minHeight: 44)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(.rect(cornerRadius: 14))
+            menuLabel(vm, isFilter: true)
         }
         .buttonStyle(.plain)
-        .softClubInteractiveGlass(in: RoundedRectangle(cornerRadius: 14))
         .accessibilityLabel(String(localized: "Фильтр"))
         .accessibilityValue(vm.activeFilter.title)
     }
@@ -401,23 +402,46 @@ struct LibraryView: View {
                 .accessibilityAddTraits(order == vm.sortOrder ? .isSelected : [])
             }
         } label: {
-            Label {
-                Text(verbatim: vm.sortOrder.shortTitle)
-            } icon: {
-                Image(systemName: "arrow.up.arrow.down")
-            }
-            .font(.subheadline.weight(.medium))
-            .foregroundStyle(SoftClubColor.textSecondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .frame(minHeight: 44)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(.rect(cornerRadius: 14))
+            menuLabel(vm, isFilter: false)
         }
         .buttonStyle(.plain)
-        .softClubInteractiveGlass(in: RoundedRectangle(cornerRadius: 14))
         .accessibilityLabel(String(localized: "Сортировка"))
         .accessibilityValue(vm.sortOrder.title)
+    }
+
+    private func menuLabel(_ vm: LibraryViewModel, isFilter: Bool) -> some View {
+        // Both menus measure the same two localized labels, allowing the wider
+        // selection to determine their shared intrinsic dimensions.
+        ZStack {
+            menuContent(vm.activeFilter.title, icon: "line.3.horizontal.decrease")
+                .hidden()
+                .accessibilityHidden(true)
+            menuContent(vm.sortOrder.shortTitle, icon: "arrow.up.arrow.down")
+                .hidden()
+                .accessibilityHidden(true)
+            if isFilter {
+                menuContent(vm.activeFilter.title, icon: "line.3.horizontal.decrease")
+            } else {
+                menuContent(vm.sortOrder.shortTitle, icon: "arrow.up.arrow.down")
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(SoftClubColor.textSecondary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 44, minHeight: 38)
+        .softClubInteractiveGlass(in: RoundedRectangle(cornerRadius: CornerRadius.large))
+        .padding(.vertical, 3)
+        .contentShape(Rectangle())
+    }
+
+    private func menuContent(_ title: String, icon: String) -> some View {
+        HStack(spacing: Spacing.xxs) {
+            Image(systemName: icon)
+            Text(verbatim: title)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     // MARK: - Summary
@@ -475,7 +499,7 @@ struct LibraryView: View {
 
                 case let .partial(_, missingCodes, metadata):
                     Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                        .foregroundStyle(SoftClubColor.warning)
+                        .foregroundStyle(SoftClubColor.textSecondary)
                     staleRateLabel(metadata)
 
                 case let .unavailable(_, missingCodes, _, metadata):
@@ -494,7 +518,7 @@ struct LibraryView: View {
     private func staleRateLabel(_ metadata: SpendAggregationRateMetadata?) -> some View {
         if let metadata, case .stale = metadata.freshness {
             Text(String(localized: "По сохранённому курсу"))
-                .foregroundStyle(SoftClubColor.warning)
+                .foregroundStyle(SoftClubColor.textSecondary)
         }
     }
 
@@ -569,12 +593,13 @@ struct LibraryView: View {
 // MARK: - Subscription Row
 
 struct LibrarySubscriptionRow: View {
-    static let artworkSpacing: CGFloat = 14
+    static let artworkSpacing: CGFloat = Spacing.sm
     static let textInset = ProviderIcon.Size.medium.frame + artworkSpacing
     private static let minimumIdentityWidth: CGFloat = 120
 
     let item: RecurringItem
     let chargeDateLabel: String
+    let showsPausedStatus: Bool
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var titleFontSize: CGFloat = 17
@@ -589,9 +614,11 @@ struct LibrarySubscriptionRow: View {
         }
         .foregroundStyle(SoftClubColor.textPrimary)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 12)
+        .padding(.vertical, Spacing.xs)
+        .frame(minHeight: 56)
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+        .accessibilityValue(item.status == .paused && !showsPausedStatus ? String(localized: "На паузе") : "", isEnabled: item.status == .paused && !showsPausedStatus)
         .accessibilityHint(String(localized: "Открыть управление подпиской"))
     }
 
@@ -651,12 +678,24 @@ struct LibrarySubscriptionRow: View {
         }
     }
 
-    @ViewBuilder
     private var providerArtwork: some View {
-        if let provider = item.providerTemplate {
-            ProviderIcon(provider: provider, size: .medium)
-        } else {
-            ProviderIcon(category: item.category, size: .medium)
+        Group {
+            if let provider = item.providerTemplate {
+                ProviderIcon(provider: provider, size: .medium)
+            } else {
+                ProviderIcon(category: item.category, size: .medium)
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if item.status == .paused {
+                Image(systemName: "pause.fill")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(SoftClubColor.textSecondary)
+                    .frame(width: 16, height: 16)
+                    .background(SoftClubColor.surface, in: Circle())
+                    .padding(2)
+                    .accessibilityHidden(true)
+            }
         }
     }
 
@@ -715,7 +754,7 @@ struct LibrarySubscriptionRow: View {
         case .trial:
             (String(localized: "Пробный период"), "hourglass")
         case .paused:
-            (String(localized: "На паузе"), "pause.circle")
+            showsPausedStatus ? (String(localized: "На паузе"), "pause.circle") : nil
         case .cancelled:
             (String(localized: "Отменена"), "xmark.circle")
         case .archived:

@@ -288,8 +288,8 @@ final class LibraryViewModel {
 
         // 4. Sections — computed once per state change, not per render.
         //
-        // When the user views all items without a search query, items are grouped into
-        // up to three named sections: active, past (expired finite subs), and archived.
+        // The default list groups current items by lifecycle, followed by completed
+        // finite subscriptions and archived items.
         // All other filter/search combinations produce a single unnamed section so the
         // flat-list layout is preserved.
         if activeFilter == .all, searchText.isEmpty {
@@ -297,14 +297,13 @@ final class LibraryViewModel {
             let past     = try result.filter { try $0.isExpired(on: today) }
             let archived = try sortItems(allItems.filter { $0.status == .archived }, today: today)
 
-            let hasMixed = !past.isEmpty || !archived.isEmpty
             var built: [LibrarySection] = []
-            if !current.isEmpty {
-                built.append(LibrarySection(
-                    id: "current",
-                    title: hasMixed ? String(localized: "Текущие") : nil,
-                    items: current
-                ))
+            let currentFilters: [StatusFilter] = [.active, .trial, .paused, .cancelled]
+            for filter in currentFilters {
+                let items = filter.apply(to: current)
+                if !items.isEmpty {
+                    built.append(LibrarySection(id: filter.rawValue, title: filter.title, items: items))
+                }
             }
             if !past.isEmpty {
                 built.append(LibrarySection(id: "past", title: String(localized: "Завершённые"), items: past))
@@ -312,7 +311,7 @@ final class LibraryViewModel {
             if !archived.isEmpty {
                 built.append(LibrarySection(id: "archived", title: String(localized: "Архив"), items: archived))
             }
-            sections = built.isEmpty ? [LibrarySection(id: "empty", title: nil, items: [])] : built
+            sections = built
         } else {
             sections = [LibrarySection(id: "main", title: nil, items: result)]
         }

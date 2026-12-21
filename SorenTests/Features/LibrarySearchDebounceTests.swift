@@ -200,6 +200,25 @@ struct LibrarySearchDebounceCorrectnessTests {
 
     // MARK: - sections structure
 
+    @Test("Search keeps all matching current statuses flat and excludes archived items in All")
+    func lifecycleSearchRemainsFlat() async throws {
+        let (vm, repository) = makeVM()
+        try repository.save(item(title: "Shared Active"))
+        try repository.save(item(title: "Shared Trial", status: .trial))
+        try repository.save(item(title: "Shared Paused", status: .paused))
+        try repository.save(item(title: "Shared Archived", status: .archived))
+        try repository.save(item(title: "Unrelated"))
+        vm.load()
+        #expect(Set(vm.filteredItems.map(\.title)) == ["Shared Active", "Shared Trial", "Shared Paused", "Unrelated"])
+        await waitForFilteredItemsChange(in: vm) {
+            vm.searchText = "Shared"
+        }
+        #expect(Set(vm.filteredItems.map(\.title)) == ["Shared Active", "Shared Trial", "Shared Paused"])
+        #expect(vm.sections.count == 1)
+        #expect(vm.sections.first?.title == nil)
+        #expect(Set(vm.sections.flatMap(\.items).map(\.title)) == ["Shared Active", "Shared Trial", "Shared Paused"])
+    }
+
     @Test("sections collapses to single unnamed section during active search")
     func searchProducesSingleSection() async throws {
         let (vm, repository) = makeVM()

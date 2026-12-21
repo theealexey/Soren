@@ -425,49 +425,80 @@ struct LibraryTotalTests {
         #expect(vm.filteredMonthlyAggregation?.total?.amount == 100)
     }
 
-    @Test("Default sections distinguish current completed and archived records truthfully")
-    func defaultSectionsUseCurrentSemantics() async throws {
+    @Test("Default sections preserve all lifecycle variants, expiry boundaries, archive precedence and totals")
+    func defaultSectionsUseCurrentSemantics() throws {
         let fixture = try preferences()
         defer { fixture.cleanUp() }
-        let calendar = Calendar(identifier: .gregorian)
-        let yesterday = try #require(calendar.date(byAdding: .day, value: -1, to: .now))
-        let monthAgo = try #require(calendar.date(byAdding: .month, value: -1, to: yesterday))
-        let currentItems = [
-            item(title: "Active", amount: 100, currencyCode: "RUB"),
-            item(title: "Paused", amount: 100, currencyCode: "RUB", status: .paused),
-            item(title: "Cancelled", amount: 100, currencyCode: "RUB", status: .cancelled),
-            item(title: "Trial", amount: 100, currencyCode: "RUB", status: .trial),
-            item(title: "Failed", amount: 100, currencyCode: "RUB", status: .failed)
+        let today = try CivilDate(year: 2026, month: 3, day: 15)
+        let start = try scheduleDate(2026, 2, 15)
+        let yesterday = try scheduleDate(2026, 3, 14)
+        let now = try scheduleDate(2026, 3, 15)
+        let tomorrow = try scheduleDate(2026, 3, 16)
+        let active = [
+            item(title: "Active", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now),
+            item(title: "Due soon", amount: 100, currencyCode: "RUB", status: .dueSoon, startDate: start, nextChargeDate: tomorrow),
+            item(title: "Due today", amount: 100, currencyCode: "RUB", status: .dueToday, startDate: start, nextChargeDate: now),
+            item(title: "Overdue", amount: 100, currencyCode: "RUB", status: .overdue, startDate: start, nextChargeDate: now),
+            item(title: "Failed", amount: 100, currencyCode: "RUB", status: .failed, startDate: start, nextChargeDate: now),
+            item(title: "Ends today", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now, autoRenew: false, endDate: now),
+            item(title: "Ends tomorrow", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: tomorrow, autoRenew: false, endDate: tomorrow),
+            item(title: "Legacy archivedAt", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now, archivedAt: yesterday)
         ]
-        let completed = item(
-            title: "Completed",
-            amount: 100,
-            currencyCode: "RUB",
-            startDate: monthAgo,
-            nextChargeDate: yesterday,
-            autoRenew: false,
-            endDate: yesterday
-        )
-        let archived = item(
-            title: "Archived",
-            amount: 100,
-            currencyCode: "RUB",
-            status: .archived,
-            archivedAt: yesterday
-        )
-        let vm = viewModel(
-            items: currentItems + [completed, archived],
-            preferences: fixture.repository,
-            provider: RecordingExchangeRateProvider(responses: [])
-        )
-
+        let trial = item(title: "Trial", amount: 100, currencyCode: "RUB", status: .trial, startDate: start, nextChargeDate: now)
+        let paused = item(title: "Paused", amount: 100, currencyCode: "RUB", status: .paused, startDate: start, nextChargeDate: now)
+        let cancelled = item(title: "Cancelled", amount: 100, currencyCode: "RUB", status: .cancelled, startDate: start, nextChargeDate: now)
+        let completed = item(title: "Completed", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday)
+        let completedCancelled = item(title: "Completed cancelled", amount: 100, currencyCode: "RUB", status: .cancelled, startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday)
+        let archived = item(title: "Archived", amount: 100, currencyCode: "RUB", status: .archived, startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday, archivedAt: yesterday)
+        let items = active + [trial, paused, cancelled, completed, completedCancelled, archived]
+        let vm = try canonicalViewModel(items: Array(items.reversed()), preferences: fixture.repository, today: today)
         vm.load()
+        #expect(vm.error == nil)
+        #expect(vm.sections.map(\.id) == ["active", "trial", "paused", "cancelled", "past", "archived"])
+        #expect(vm.sections.map(\.title) == [String(localized: "Активные"), String(localized: "Пробные"), String(localized: "Пауза"), String(localized: "Отменённые"), String(localized: "Завершённые"), String(localized: "Архив")])
+        #expect(vm.sections.flatMap(\.items).count == items.count)
+        #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set(items.map(\.id)))
+        #expect(vm.filteredItems.count == items.count - 1)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 900)
+        #expect(vm.sections.first?.items.map(\.title) == ["Active", "Due today", "Ends today", "Failed", "Overdue", "Due soon", "Ends tomorrow", "Legacy archivedAt"])
 
-        #expect(vm.sections.map(\.id) == ["current", "past", "archived"])
-        #expect(vm.sections[0].title == String(localized: "Текущие"))
-        #expect(Set(vm.sections[0].items.map(\.title)) == Set(currentItems.map(\.title)))
-        #expect(vm.sections[1].items.map(\.title) == ["Completed"])
-        #expect(vm.sections[2].items.map(\.title) == ["Archived"])
+        vm.sortOrder = .name
+        let names = vm.sections.map { $0.items.map(\.title) }
+        #expect(names == [["Active", "Due soon", "Due today", "Ends today", "Ends tomorrow", "Failed", "Legacy archivedAt", "Overdue"], ["Trial"], ["Paused"], ["Cancelled"], ["Completed", "Completed cancelled"], ["Archived"]])
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 900)
+
+        vm.activeFilter = .active
+        #expect(vm.sections.count == 1)
+        #expect(vm.sections.first?.title == nil)
+        #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set((active + [completed]).map(\.id)))
+        vm.activeFilter = .cancelled
+        #expect(vm.sections.first?.title == nil)
+        #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set([cancelled.id, completedCancelled.id]))
+        vm.activeFilter = .archived
+        #expect(vm.sections.first?.title == nil)
+        #expect(vm.sections.flatMap(\.items) == [archived])
+    }
+
+    @Test("Default sections omit empty groups even when the archive is the only group")
+    func defaultSectionsOmitEmptyGroups() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let today = try CivilDate(year: 2026, month: 3, day: 15)
+        let now = try scheduleDate(2026, 3, 15)
+        let archived = item(title: "Archived", amount: 100, currencyCode: "RUB", status: .archived, startDate: now, nextChargeDate: now, archivedAt: now)
+        let paused = item(title: "Paused", amount: 100, currencyCode: "RUB", status: .paused, startDate: now, nextChargeDate: now)
+        let archiveOnly = try canonicalViewModel(items: [archived], preferences: fixture.repository, today: today)
+        archiveOnly.load()
+        #expect(archiveOnly.filteredItems.isEmpty)
+        #expect(archiveOnly.sections.map(\.id) == ["archived"])
+        #expect(archiveOnly.sections.flatMap(\.items) == [archived])
+        let pausedOnly = try canonicalViewModel(items: [paused], preferences: fixture.repository, today: today)
+        pausedOnly.load()
+        #expect(pausedOnly.sections.map(\.id) == ["paused"])
+        #expect(pausedOnly.sections.flatMap(\.items) == [paused])
+        let empty = try canonicalViewModel(items: [], preferences: fixture.repository, today: today)
+        empty.load()
+        #expect(empty.sections.isEmpty)
     }
 
     @Test("Delete failure remains observable and a retry can succeed")
