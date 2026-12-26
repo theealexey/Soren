@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import UIKit
 @testable import Soren
@@ -50,6 +51,105 @@ struct CalendarPresentationTests {
         let defaults = try #require(UserDefaults(suiteName: "CalendarPresentationTests.\(UUID().uuidString)"))
         return CalendarViewModel(repository: Repository(items), preferences: UserPreferencesRepository(defaults: defaults),
                                  exchangeRateProvider: Rates(), now: { now }, calendar: BillingCivilDay.calendar)
+    }
+
+    @Test(arguments: [1, 1002])
+    func standardWeekRowUsesCompactGeometry(_ count: Int) throws {
+        let occurrence = try event()
+        let occurrences = Array(repeating: occurrence, count: count)
+        let presentation = CalendarDayPresentation(
+            day: CalendarDay(date: try date(), isCurrentMonth: true, isToday: true),
+            isSelected: true, occurrences: occurrences
+        )
+        let cell = CalendarDayCell(presentation: presentation, calendar: BillingCivilDay.calendar,
+                                   columnWidth: 48, numberSize: 15, select: {})
+        let host = UIHostingController(rootView: cell.environment(\.dynamicTypeSize, .large))
+        let size = host.sizeThatFits(in: CGSize(width: 48, height: 100))
+        #expect(abs(size.height - 54) < 0.5)
+        #expect(size.width >= 44)
+        #expect(presentation.occurrences == occurrences)
+        #expect(presentation.scheduledChargeCount == count)
+        #expect(presentation.day.date == (try date()))
+        #expect(CalendarScrollBudget.fits(availableHeight: 500, contextHeight: 100 + 5 * size.height,
+                                         headingHeight: 20, ordinaryRowHeight: 56))
+    }
+
+    @Test func monthGridReturnsToStandardHeightAfterAccessibilityScaling() throws {
+        let vm = try model([item()])
+        vm.load(forceReload: true)
+        vm.nextMonth() // September 2026 occupies five weeks.
+        let days = vm.daysInGrid
+        let selection = vm.selectedDate
+        let month = vm.displayedMonth
+        #expect(days.count == 35)
+        let grid = CalendarMonthGrid(days: days) { day in
+            let selected = vm.presentationCalendar.isDate(day.date, inSameDayAs: selection)
+            let presentation = CalendarDayPresentation(day: day, isSelected: selected,
+                                                       occurrences: vm.occurrencesByDate[day.date] ?? [])
+            return CalendarDayCell(presentation: presentation, calendar: vm.presentationCalendar,
+                                   columnWidth: 48, numberSize: 15, select: {})
+        }
+        let host = UIHostingController(rootView: grid.dynamicTypeSize(.large))
+        let proposal = CGSize(width: 336, height: 900)
+        func measure(_ size: DynamicTypeSize) -> CGFloat {
+            host.rootView = grid.dynamicTypeSize(size)
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            return host.sizeThatFits(in: proposal).height
+        }
+        let standard = measure(.large)
+        #expect(abs(standard - 270) < 0.5)
+        for _ in 0..<2 {
+            let expanded = measure(.accessibility2)
+            #expect(expanded > standard)
+            let restored = measure(.large)
+            #expect(abs(restored - standard) < 0.5)
+            #expect(CalendarScrollBudget.fits(availableHeight: 570, contextHeight: 114 + restored,
+                                              headingHeight: 21, ordinaryRowHeight: 56))
+        }
+        #expect(vm.daysInGrid == days)
+        #expect(vm.selectedDate == selection)
+        #expect(vm.displayedMonth == month)
+    }
+
+    @Test func ordinaryAgendaRowUsesCompactGeometry() throws {
+        let occurrence = try event()
+        let agenda = CalendarAgendaView(occurrences: [occurrence], availableWidth: 335, openItem: { _ in })
+        let host = UIHostingController(rootView: agenda.environment(\.dynamicTypeSize, .large))
+        let size = host.sizeThatFits(in: CGSize(width: 335, height: 300))
+        #expect(abs(size.height - 56) < 1)
+    }
+
+    @Test func independentAgendaRequiresTheWholeMinimumBudget() {
+        #expect(!CalendarScrollBudget.fits(availableHeight: 527, contextHeight: 400,
+                                          headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(CalendarScrollBudget.fits(availableHeight: 528, contextHeight: 400,
+                                         headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(CalendarScrollBudget.fits(availableHeight: 600, contextHeight: 400,
+                                         headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(!CalendarScrollBudget.fits(availableHeight: 600, contextHeight: nil,
+                                          headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(!CalendarScrollBudget.fits(availableHeight: 600, contextHeight: 400,
+                                          headingHeight: nil, ordinaryRowHeight: 56))
+    }
+
+    @Test(arguments: [4, 5, 6])
+    func independentAgendaBudgetUsesActualWeekCount(_ weeks: Int) {
+        // A 100pt natural header/summary plus the measured week rows.
+        let contextHeight = 100 + CGFloat(weeks) * 54
+        #expect(CalendarScrollBudget.fits(availableHeight: 520, contextHeight: contextHeight,
+                                         headingHeight: 20, ordinaryRowHeight: 56) == (weeks < 6))
+    }
+
+    @Test func independentAgendaBudgetIncludesScaledTextAndDiagnostics() {
+        #expect(CalendarScrollBudget.fits(availableHeight: 550, contextHeight: 400,
+                                         headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(!CalendarScrollBudget.fits(availableHeight: 550, contextHeight: 435,
+                                          headingHeight: 20, ordinaryRowHeight: 56))
+        #expect(!CalendarScrollBudget.fits(availableHeight: 580, contextHeight: 400,
+                                          headingHeight: 40, ordinaryRowHeight: 120))
+        #expect(CalendarScrollBudget.fits(availableHeight: 598, contextHeight: 400,
+                                         headingHeight: 40, ordinaryRowHeight: 120))
     }
 
     @Test(arguments: [1, 2, 3, 4, 5])

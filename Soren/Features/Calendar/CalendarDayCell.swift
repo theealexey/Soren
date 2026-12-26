@@ -80,7 +80,7 @@ struct CalendarDayCell: View {
                 .frame(width: columnWidth - Spacing.xxs, height: markerHeight)
                 .accessibilityHidden(true)
         }
-        .frame(width: columnWidth, height: max(58, circleSize + markerHeight + 10))
+        .frame(width: columnWidth, height: max(54, circleSize + markerHeight + 8))
         .contentShape(Rectangle())
     }
 
