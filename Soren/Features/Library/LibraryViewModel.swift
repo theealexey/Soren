@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 // MARK: - Library View Model
 
@@ -6,7 +7,7 @@ import Foundation
 /// All filtering and sorting happens in-memory on the fetched dataset
 /// via computed properties — @Observable triggers re-render automatically.
 @MainActor @Observable
-final class LibraryViewModel {
+final class LibraryViewModel: ExchangeRateObserver {
 
     // MARK: - User Input State (trigger recompute on change)
 
@@ -27,13 +28,30 @@ final class LibraryViewModel {
     private(set) var error: Error?
     private(set) var failedAction: FailedAction?
     private(set) var isLoaded = false
-    /// Re-runs the single snapshot-loading task only when the current filtered
-    /// total starts requiring FX without a usable snapshot.
+    private(set) var appliedFXRevision: UInt64?
+    private var resolvedFXInput: Int?
+
+    private(set) var isRecalculating = false
+    var isRefreshingFX: Bool { isRecalculating }
+    var fxResult: FXResultState? {
+        FXResultState([filteredMonthlyAggregation].compactMap { $0 }, revision: appliedFXRevision,
+                      preview: resolvedFXInput != aggregationRevision)
+    }
+    /// Source changes drive requests. Shared FX publications never increment this counter.
     private(set) var aggregationRevision = 0
 
     // MARK: - Filtered Output (stored — computed once per state change, not per render)
 
     private(set) var filteredItems: [RecurringItem] = []
+    private var calculatedSearch = ""
+    var subtotalStatus: MetricStatus {
+        guard searchText == calculatedSearch else { return MetricStatus(nil) }
+        return MetricStatus(filteredMonthlyAggregation, active: isRecalculating,
+                            preview: resolvedFXInput != aggregationRevision,
+                            failed: normalizationError != nil, snapshot: exchangeRateSnapshot)
+    }
+
+    var summaryCount: Int { activeFilter == .archived ? 0 : filteredItems.count }
     private(set) var filterCounts: [StatusFilter: Int] = [:]
     private(set) var filteredMonthlyAggregation: RecurringSpendAggregationResult?
     private(set) var normalizationError: Error?
@@ -64,8 +82,13 @@ final class LibraryViewModel {
     /// A failed fetch deliberately leaves this nil: the Domain use case then emits
     /// partial/unavailable instead of constructing a mixed-currency number.
     private var exchangeRateSnapshot: ExchangeRateSnapshot?
-    private var inFlightAggregationRevision: Int?
+    private var lastRefreshRevision: Int?
+    @ObservationIgnored private var aggregationTask: Task<Void, Never>?
+    @ObservationIgnored private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    // Cancellation can arrive off MainActor before the provider returns.
+    @ObservationIgnored private var activeWaiters = OSAllocatedUnfairLock(initialState: Set<UUID>())
     private var filteredMonthlyProjections: [RecurringSpendProjection] = []
+    private var amountSortNeedsRates = false
 
     private static let aggregationRange = Date.distantPast..<Date.distantFuture
 
@@ -114,6 +137,7 @@ final class LibraryViewModel {
         self.searchDebounceDelay = searchDebounceDelay
         self.now = now
         self.timeZone = timeZone
+        exchangeRateProvider.revisions?.observe(self)
     }
 
     init(
@@ -139,56 +163,144 @@ final class LibraryViewModel {
         self.searchDebounceDelay = searchDebounceDelay
         self.now = now
         self.timeZone = timeZone
+        exchangeRateProvider.revisions?.observe(self)
     }
 
     // MARK: - Actions
 
+    func refresh() async {
+        guard !Task.isCancelled else { return }
+        reload(joinCurrent: true)
+        await refreshCurrencyAggregation(revision: aggregationRevision)
+    }
+
     func load() {
+        reload(joinCurrent: false)
+    }
+
+    private func reload(joinCurrent: Bool) {
         error = nil
         failedAction = nil
-        aggregationRevision += 1
-        exchangeRateSnapshot = nil
         do {
-            defaultCurrency = preferences.load().defaultCurrencyCode
-            allItems = try getLibraryItems.execute()
+            let currency = preferences.load().defaultCurrencyCode
+            let items = try getLibraryItems.execute()
+            if joinCurrent, isRecalculating, currency == defaultCurrency, items == allItems,
+               searchText == calculatedSearch,
+               try BillingCivilDay.civilDate(containing: now(), in: timeZone()) == today {
+                return
+            }
+            cancelPendingSearch()
+            beginRevision()
+            defaultCurrency = currency
+            allItems = items
+            let accepted = exchangeRateProvider.revisions?.current
+            if let accepted {
+                exchangeRateSnapshot = accepted.snapshot
+                appliedFXRevision = accepted.id
+            } else if exchangeRateProvider.revisions != nil {
+                exchangeRateSnapshot = nil
+                appliedFXRevision = nil
+            }
+            resolvedFXInput = exchangeRateSnapshot == nil ? nil : aggregationRevision
             isLoaded = true
             filteredMonthlyProjections = []
             recompute(scheduleSnapshotIfNeeded: false)
         } catch {
+            beginRevision()
             self.error = error
             failedAction = .load
         }
     }
 
-    /// Fetches at most one exchange-rate snapshot for the active Library revision.
-    /// Older requests cannot overwrite a newer filter/data calculation.
-    func refreshCurrencyAggregation(revision: Int) async {
-        guard revision == aggregationRevision,
-              exchangeRateSnapshot == nil,
-              currentCalculationRequiresExchangeRates(),
-              inFlightAggregationRevision != revision
-        else { return }
+    func exchangeRatesChanged(_ revision: ExchangeRateRevision) {
+        guard isLoaded, failedAction != .load, appliedFXRevision != revision.id else { return }
+        exchangeRateSnapshot = revision.snapshot
+        appliedFXRevision = revision.id
+        resolvedFXInput = aggregationRevision
+        recompute(scheduleSnapshotIfNeeded: false)
+    }
 
-        inFlightAggregationRevision = revision
-        defer {
-            if inFlightAggregationRevision == revision {
-                inFlightAggregationRevision = nil
+    private func beginRevision() {
+        if let task = aggregationTask {
+            task.cancel()
+            finishAggregation(revision: aggregationRevision)
+        }
+        aggregationRevision += 1
+        activeWaiters = OSAllocatedUnfairLock(initialState: Set<UUID>())
+        resolvedFXInput = exchangeRateSnapshot == nil ? nil : aggregationRevision
+    }
+
+    /// The gesture and the view task own independent waits on one calculation.
+    func refreshCurrencyAggregation(revision: Int) async {
+        guard revision == aggregationRevision, !Task.isCancelled, failedAction != .load,
+              lastRefreshRevision != revision, currentCalculationRequiresExchangeRates() else { return }
+
+        let active = activeWaiters
+        let id = UUID()
+        let joining = aggregationTask != nil
+        let registered = active.withLock { ids in
+            // Last cancellation can precede its MainActor cleanup.
+            guard !joining || !ids.isEmpty else { return false }
+            return ids.insert(id).inserted
+        }
+        guard registered else {
+            aggregationTask?.cancel()
+            finishAggregation(revision: revision)
+            return
+        }
+        if aggregationTask == nil {
+            isRecalculating = true
+            aggregationTask = Task { [weak self, exchangeRateProvider] in
+                defer { self?.finishAggregation(revision: revision) }
+                guard !Task.isCancelled, active.withLock({ !$0.isEmpty }) else { return }
+                do {
+                    let snapshot = try await exchangeRateProvider.latestSnapshot()
+                    guard let self, !Task.isCancelled, self.aggregationRevision == revision,
+                          active.withLock({ !$0.isEmpty }) else { return }
+                    self.resolvedFXInput = revision
+                    if let current = exchangeRateProvider.revisions?.current {
+                        self.exchangeRatesChanged(current)
+                    } else {
+                        self.exchangeRateSnapshot = snapshot
+                        self.recompute(scheduleSnapshotIfNeeded: false)
+                    }
+                } catch is CancellationError {
+                    return
+                } catch {
+                    guard let self, !Task.isCancelled, self.aggregationRevision == revision,
+                          active.withLock({ !$0.isEmpty }) else { return }
+                    self.resolvedFXInput = revision
+                }
             }
         }
 
-        do {
-            let snapshot = try await exchangeRateProvider.latestSnapshot()
-            guard !Task.isCancelled, revision == aggregationRevision else { return }
-            exchangeRateSnapshot = snapshot
-            // The same snapshot drives both the total and amount-sort projection.
-            // Recompute synchronously so rows cannot retain their pre-FX order.
-            recompute(scheduleSnapshotIfNeeded: false)
-        } catch is CancellationError {
-            return
-        } catch {
-            // The no-snapshot aggregation is already truthful: it never mixes
-            // original foreign amounts into the reporting-currency subtotal.
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                waiters[id] = continuation
+            }
+        } onCancel: {
+            active.withLock { _ = $0.remove(id) }
+            Task { @MainActor [weak self] in
+                guard let self, self.aggregationRevision == revision else { return }
+                if active.withLock({ $0.isEmpty }) {
+                    self.aggregationTask?.cancel()
+                    self.finishAggregation(revision: revision)
+                } else {
+                    self.waiters.removeValue(forKey: id)?.resume()
+                }
+            }
         }
+    }
+
+    private func finishAggregation(revision: Int) {
+        guard revision == aggregationRevision, aggregationTask != nil else { return }
+        lastRefreshRevision = revision
+        isRecalculating = false
+        aggregationTask = nil
+        activeWaiters.withLock { $0.removeAll() }
+        let pending = waiters.values
+        waiters.removeAll()
+        for waiter in pending { waiter.resume() }
     }
 
     /// Deletes `item`, then updates the in-memory collection after persistence succeeds.
@@ -230,14 +342,16 @@ final class LibraryViewModel {
 
     private func recompute(on today: CivilDate, scheduleSnapshotIfNeeded: Bool) throws {
         let previouslyRequiredRates = currentCalculationRequiresExchangeRates()
+        let previousProjections = filteredMonthlyProjections
+        let previousSortNeedsRates = amountSortNeedsRates
         normalizationErrors = [:]
         normalizationError = nil
 
         rebuildNextCharges(on: today)
 
         // 1. Filter counts: one pass per status filter over allItems.
-        var counts: [StatusFilter: Int] = [.all: allItems.count]
-        for filter in StatusFilter.allCases where filter != .all {
+        var counts: [StatusFilter: Int] = [:]
+        for filter in StatusFilter.allCases {
             counts[filter] = filter.apply(to: allItems).count
         }
         filterCounts = counts
@@ -253,15 +367,15 @@ final class LibraryViewModel {
                 || item.note.lowercased().contains(query)
             }
         }
+        amountSortNeedsRates = false
         result = try sortItems(result, today: today)
         filteredItems = result
+        calculatedSearch = searchText
 
-        // 3. Monthly total and active categories derived from the filtered result.
-        // Existing Library semantics include only the statuses that historically
-        // contributed to totals; aggregation itself is now the shared Domain policy.
+        // 3. Only current obligations in the visible population contribute to cost.
         do {
             filteredMonthlyProjections = try result
-                .filter { try $0.status.countsInTotals && !$0.isExpired(on: today) }
+                .filter { try $0.isCurrentObligation(on: today) }
                 .map { item in
                     RecurringSpendProjection(
                         date: item.nextChargeDate,
@@ -276,13 +390,6 @@ final class LibraryViewModel {
             filteredMonthlyAggregation = nil
         }
 
-        if scheduleSnapshotIfNeeded,
-           exchangeRateSnapshot == nil,
-           !previouslyRequiredRates,
-           currentCalculationRequiresExchangeRates() {
-            aggregationRevision += 1
-        }
-
         let cats = Set(result.map(\.category))
         activeCategories = ItemCategory.allCases.filter { cats.contains($0) }
 
@@ -295,7 +402,7 @@ final class LibraryViewModel {
         if activeFilter == .all, searchText.isEmpty {
             let current  = try result.filter { try !$0.isExpired(on: today) }
             let past     = try result.filter { try $0.isExpired(on: today) }
-            let archived = try sortItems(allItems.filter { $0.status == .archived }, today: today)
+            let archived = try sortItems(StatusFilter.archived.apply(to: allItems), today: today)
 
             var built: [LibrarySection] = []
             let currentFilters: [StatusFilter] = [.active, .trial, .paused, .cancelled]
@@ -314,6 +421,17 @@ final class LibraryViewModel {
             sections = built
         } else {
             sections = [LibrarySection(id: "main", title: nil, items: result)]
+        }
+
+        // The separate archive can be the only section that needs FX for amount sorting.
+        guard scheduleSnapshotIfNeeded else { return }
+        let needsRates = currentCalculationRequiresExchangeRates()
+        let inputChanged = previousProjections != filteredMonthlyProjections
+            || previousSortNeedsRates != amountSortNeedsRates
+        let startsConversion = !previouslyRequiredRates && needsRates
+            && (exchangeRateSnapshot == nil || exchangeRateProvider.revisions != nil)
+        if startsConversion || (isRecalculating && (!needsRates || inputChanged)) {
+            beginRevision()
         }
     }
 
@@ -358,7 +476,7 @@ final class LibraryViewModel {
     }
 
     private func currentCalculationRequiresExchangeRates() -> Bool {
-        aggregateRecurringSpend.requiresExchangeRates(
+        amountSortNeedsRates || aggregateRecurringSpend.requiresExchangeRates(
             projections: filteredMonthlyProjections,
             reportingCurrencyCode: defaultCurrency,
             range: Self.aggregationRange
@@ -408,6 +526,8 @@ final class LibraryViewModel {
             return .comparable(monthlyMoney.amount)
         }
 
+        // An excluded row can still need a comparable sort key, never a subtotal contribution.
+        amountSortNeedsRates = true
         guard let exchangeRateSnapshot,
               let conversion = try? convertMoney.execute(
                   original: monthlyMoney,
@@ -521,21 +641,16 @@ extension LibraryViewModel {
         }
 
         func apply(to items: [RecurringItem]) -> [RecurringItem] {
-            switch self {
-            case .all:
-                return items.filter { $0.status != .archived }
-            case .active:
-                return items.filter {
-                    [.active, .dueSoon, .dueToday, .overdue, .failed].contains($0.status)
+            items.filter { item in
+                if item.isInArchive { return self == .archived }
+                switch self {
+                case .all:       return true
+                case .active:    return [.active, .dueSoon, .dueToday, .overdue, .failed].contains(item.status)
+                case .trial:     return item.status == .trial
+                case .paused:    return item.status == .paused
+                case .cancelled: return item.status == .cancelled
+                case .archived:  return false
                 }
-            case .trial:
-                return items.filter { $0.status == .trial }
-            case .paused:
-                return items.filter { $0.status == .paused }
-            case .cancelled:
-                return items.filter { $0.status == .cancelled }
-            case .archived:
-                return items.filter { $0.status == .archived }
             }
         }
     }

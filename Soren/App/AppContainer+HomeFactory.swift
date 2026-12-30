@@ -22,12 +22,12 @@ extension AppContainer {
                 exchangeRateSnapshot: exchangeRateSnapshot
             )
         }
-        let insightCalculation: OverviewInsightCalculation = {
+        let insightCalculation: OverviewInsightResultCalculation = {
             today,
             calendar,
             reportingCurrencyCode,
             exchangeRateSnapshot in
-            try await insightUseCase.execute(
+            try await insightUseCase.executeResult(
                 today: today,
                 calendar: calendar,
                 reportingCurrencyCode: reportingCurrencyCode,
@@ -54,7 +54,7 @@ extension AppContainer {
             preferences: preferences,
             exchangeRateProvider: exchangeRateProvider,
             calculateCurrentMonth: planCalculation,
-            calculateOverviewInsight: insightCalculation,
+            calculateInsightResult: insightCalculation,
             now: now,
             calendar: calendar,
             timeZone: { [timeZone = calendar.timeZone] in timeZone }

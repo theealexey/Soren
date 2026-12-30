@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import Testing
 @testable import Soren
 
@@ -80,11 +81,13 @@ struct LibraryTotalTests {
     }
 
     private actor RecordingExchangeRateProvider: ExchangeRateProvider {
+        let revisions: ExchangeRateRevisions?
         private var responses: [RateResponse]
         private var requestCount = 0
 
-        init(responses: [RateResponse]) {
+        init(responses: [RateResponse], revisions: ExchangeRateRevisions? = nil) {
             self.responses = responses
+            self.revisions = revisions
         }
 
         func latestSnapshot() async throws -> ExchangeRateSnapshot {
@@ -93,6 +96,7 @@ struct LibraryTotalTests {
 
             switch responses.removeFirst() {
             case let .success(snapshot):
+                await revisions?.accept(snapshot, delivery: UInt64(requestCount))
                 return snapshot
             case let .failure(error):
                 throw error
@@ -106,6 +110,14 @@ struct LibraryTotalTests {
         private var continuations: [CheckedContinuation<ExchangeRateSnapshot, Error>] = []
         private var requestCount = 0
         private var requestWaiters: [CheckedContinuation<Void, Never>] = []
+        private let cancelled = OSAllocatedUnfairLock(initialState: 0)
+
+        func requests() -> Int { requestCount }
+        nonisolated var cancellations: Int { cancelled.withLock { $0 } }
+
+        func failFirst() {
+            continuations.removeFirst().resume(throwing: RateProviderError.unavailable)
+        }
 
         func latestSnapshot() async throws -> ExchangeRateSnapshot {
             requestCount += 1
@@ -115,8 +127,13 @@ struct LibraryTotalTests {
                 waiter.resume()
             }
 
-            return try await withCheckedThrowingContinuation { continuation in
-                continuations.append(continuation)
+            // Deliberately allow late delivery even if the operation has been cancelled.
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    continuations.append(continuation)
+                }
+            } onCancel: {
+                self.cancelled.withLock { $0 += 1 }
             }
         }
 
@@ -131,6 +148,222 @@ struct LibraryTotalTests {
             guard continuations.indices.contains(index) else { return }
             continuations.remove(at: index).resume(returning: snapshot)
         }
+    }
+
+    @Test("Pull rereads domestic data without a quotation request")
+    func domesticManualRefresh() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let source = InMemoryRecurringItemRepository(items: [
+            item(title: "Local", amount: 120, currencyCode: "RUB")
+        ])
+        let provider = RecordingExchangeRateProvider(responses: [])
+        let vm = LibraryViewModel(getLibraryItems: GetLibraryItems(repository: source),
+                                  deleteRecurringItem: DeleteRecurringItem(repository: source),
+                                  preferences: fixture.repository, exchangeRateProvider: provider)
+        vm.load()
+        try source.save(item(title: "New", amount: 80, currencyCode: "RUB"))
+        await vm.refresh()
+        #expect(vm.summaryCount == 2)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 200)
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        #expect(!vm.isRecalculating)
+        #expect(await provider.requests() == 0)
+    }
+
+    @Test("Pull and automatic calculation wait for one publication", arguments: [false, true])
+    func overlappingWaiters(cancelOwner: Bool) async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [item(title: "USD", amount: 2, currencyCode: "USD")],
+                           preferences: fixture.repository, provider: provider)
+        var finished: [String] = []
+        let manual = Task {
+            await vm.refresh()
+            finished.append("manual")
+        }
+        await provider.waitForRequests(1)
+        let revision = vm.aggregationRevision
+        // Resume the test on MainActor once the second caller has entered the
+        // synchronous registration path. It must suspend before control returns.
+        var automatic: Task<Void, Never>?
+        await withCheckedContinuation { (entered: CheckedContinuation<Void, Never>) in
+            automatic = Task { @MainActor in
+                entered.resume(returning: ())
+                await vm.refreshCurrencyAggregation(revision: revision)
+                finished.append("automatic")
+            }
+        }
+        #expect(finished.isEmpty)
+        #expect(vm.subtotalStatus.isPending)
+        if cancelOwner {
+            manual.cancel()
+            await manual.value
+            #expect(finished == ["manual"])
+            #expect(vm.isRefreshingFX)
+        }
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 95))
+        await automatic?.value
+        await manual.value
+        #expect(finished.sorted() == ["automatic", "manual"])
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 190)
+        #expect(!vm.isRefreshingFX)
+        #expect(await provider.requests() == 1)
+        #expect(provider.cancellations == 0)
+    }
+
+    @Test("The last cancelled waiter releases ownership even if the transport ignores cancellation")
+    func cancelledPullCanRecover() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [item(title: "Foreign", amount: 2, currencyCode: "USD")],
+                           preferences: fixture.repository, provider: provider)
+        let first = Task { await vm.refresh() }
+        await provider.waitForRequests(1)
+        let oldRevision = vm.aggregationRevision
+        first.cancel()
+        await first.value
+        #expect(provider.cancellations == 1)
+        #expect(!vm.isRecalculating)
+        #expect(!vm.subtotalStatus.showsAmount)
+        #expect(vm.subtotalStatus.lines.isEmpty)
+
+        let next = Task { await vm.refresh() }
+        await provider.waitForRequests(2)
+        #expect(vm.aggregationRevision > oldRevision)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 42))
+        #expect(vm.isRefreshingFX)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 100))
+        await next.value
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 200)
+        #expect(!vm.isRecalculating)
+        #expect(await provider.requests() == 2)
+    }
+
+    @Test("Failed pull is terminal for the revision, a later gesture can recover")
+    func failedPullCanRecover() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [item(title: "Local", amount: 150, currencyCode: "RUB"),
+                                   item(title: "Foreign", amount: 1, currencyCode: "USD")],
+                           preferences: fixture.repository, provider: provider)
+        let pull = Task { await vm.refresh() }
+        await provider.waitForRequests(1)
+        let revision = vm.aggregationRevision
+        await provider.failFirst()
+        await pull.value
+        #expect(!vm.isRecalculating)
+        #expect(vm.subtotalStatus.isPartial)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 150)
+        await vm.refreshCurrencyAggregation(revision: revision)
+        #expect(await provider.requests() == 1)
+
+        let recovered = Task { await vm.refresh() }
+        await provider.waitForRequests(2)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 100))
+        await recovered.value
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 250)
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        #expect(await provider.requests() == 2)
+    }
+
+    @Test("A manual reload retains the accepted input and the original rate until replacement")
+    func retainConfirmedSubtotal() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [item(title: "Foreign", amount: 2, currencyCode: "USD")],
+                           preferences: fixture.repository, provider: provider)
+        let initial = Task { await vm.refresh() }
+        await provider.waitForRequests(1)
+        let stale = snapshot(rubRate: 90, freshness: .stale(age: 25_200))
+        await provider.resumeRequest(at: 0, with: stale)
+        await initial.value
+        let accepted = try #require(vm.filteredMonthlyAggregation)
+        #expect(accepted.total?.amount == 180)
+        #expect(accepted.rateMetadata == SpendAggregationRateMetadata(snapshot: stale))
+        let diagnostics = vm.subtotalStatus.lines
+        #expect(diagnostics.count == 1)
+
+        let reload = Task { await vm.refresh() }
+        await provider.waitForRequests(2)
+        #expect(vm.filteredMonthlyAggregation == accepted)
+        #expect(vm.subtotalStatus.isPending && vm.subtotalStatus.showsAmount)
+        #expect(vm.subtotalStatus.lines.last == diagnostics.first)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 95))
+        await reload.value
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 190)
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        #expect(await provider.requests() == 2)
+    }
+
+    @Test("Search, filter and amount sort replace the pending population before a late quote")
+    func filteredPullSupersession() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [
+            item(title: "Match Local", amount: 300, currencyCode: "RUB"),
+            item(title: "Match Foreign", amount: 2, currencyCode: "USD"),
+            item(title: "Other", amount: 500, currencyCode: "RUB"),
+            item(title: "Match Paused", amount: 20, currencyCode: "RUB", status: .paused)
+        ], preferences: fixture.repository, provider: provider)
+        let manual = Task { await vm.refresh() }
+        await provider.waitForRequests(1)
+        let old = vm.aggregationRevision
+        await waitForFilteredItemsChange(in: vm) {
+            vm.searchText = "Match"
+            #expect(!vm.subtotalStatus.showsAmount)
+        }
+        await manual.value
+        #expect(vm.aggregationRevision > old)
+        #expect(!vm.isRecalculating)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 300)
+        #expect(!vm.subtotalStatus.showsAmount)
+
+        vm.activeFilter = .active
+        vm.sortOrder = .amountAsc
+        let revision = vm.aggregationRevision
+        let current = Task { await vm.refreshCurrencyAggregation(revision: revision) }
+        await provider.waitForRequests(2)
+        #expect(vm.filteredItems.count == 2)
+        #expect(!vm.subtotalStatus.showsAmount)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 250))
+        #expect(vm.isRefreshingFX)
+        await provider.resumeRequest(at: 0, with: snapshot(rubRate: 90))
+        await current.value
+        #expect(vm.filteredItems.map(\.title) == ["Match Foreign", "Match Local"])
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 480)
+        #expect(vm.summaryCount == 2)
+        #expect(!vm.isRefreshingFX)
+        #expect(await provider.requests() == 2)
+    }
+
+    @Test("Replacing a pending conversion with a RUB subset releases the gesture")
+    func domesticFilterEndsPull() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = DeferredExchangeRateProvider()
+        let vm = viewModel(items: [
+            item(title: "Current", amount: 100, currencyCode: "RUB"),
+            item(title: "Foreign", amount: 1, currencyCode: "USD", status: .paused)
+        ], preferences: fixture.repository, provider: provider)
+        vm.sortOrder = .amountAsc
+        let pull = Task { await vm.refresh() }
+        await provider.waitForRequests(1)
+        vm.activeFilter = .active
+        await pull.value
+        #expect(provider.cancellations == 1)
+        #expect(!vm.isRecalculating)
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        await provider.resumeRequest(at: 0, with: snapshot())
+        await refresh(vm)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 100)
+        #expect(vm.filteredItems.map(\.title) == ["Current"])
+        #expect(await provider.requests() == 1)
     }
 
     private struct PreferencesFixture {
@@ -275,6 +508,7 @@ struct LibraryTotalTests {
             Issue.record("Expected truthful partial subtotal before the snapshot arrives")
             return
         }
+        #expect(!vm.subtotalStatus.showsAmount)
         #expect(initialTotal.amount == 299)
         #expect(missingCodes == ["USD"])
 
@@ -374,8 +608,8 @@ struct LibraryTotalTests {
         #expect(vm.filteredMonthlyAggregation?.total?.amount == 100)
     }
 
-    @Test("Existing status contract excludes cancelled paused and archived items")
-    func existingStatusContractIsPreserved() async throws {
+    @Test("Visible trials, paused and cancelled rows count without contributing to monthly cost")
+    func visibleRowsAndCurrentSubtotal() async throws {
         let fixture = try preferences()
         defer { fixture.cleanUp() }
         let provider = RecordingExchangeRateProvider(responses: [])
@@ -393,7 +627,139 @@ struct LibraryTotalTests {
 
         vm.load()
 
-        #expect(vm.filteredMonthlyAggregation?.total?.amount == 500)
+        #expect(vm.summaryCount == 4)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 300)
+        for filter in [LibraryViewModel.StatusFilter.trial, .paused, .cancelled] {
+            vm.activeFilter = filter
+            #expect(vm.summaryCount == 1)
+            #expect(vm.filteredMonthlyAggregation?.isComplete == true)
+            #expect(vm.filteredMonthlyAggregation?.total?.amount == 0)
+        }
+    }
+
+    @Test("Search and status narrow the subtotal without hiding future or expired rows")
+    func searchedObligations() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let today = try CivilDate(year: 2026, month: 3, day: 15)
+        let now = try scheduleDate(2026, 3, 15)
+        let yesterday = try scheduleDate(2026, 3, 14)
+        let tomorrow = try scheduleDate(2026, 3, 16)
+        let rows = [
+            item(title: "Match current", amount: 125, currencyCode: "RUB", startDate: now, nextChargeDate: now),
+            item(title: "Match trial", amount: 200, currencyCode: "USD", status: .trial, startDate: now, nextChargeDate: now),
+            item(title: "Match future", amount: 300, currencyCode: "USD", startDate: tomorrow, nextChargeDate: tomorrow),
+            item(title: "Match expired", amount: 400, currencyCode: "USD", startDate: yesterday, nextChargeDate: yesterday,
+                 autoRenew: true, endDate: yesterday),
+            item(title: "Other", amount: 75, currencyCode: "RUB", startDate: now, nextChargeDate: now)
+        ]
+        let vm = try canonicalViewModel(items: rows, preferences: fixture.repository, today: today)
+        vm.load()
+        #expect(vm.summaryCount == 5)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 200)
+        await waitForFilteredItemsChange(in: vm) { vm.searchText = "Match" }
+        #expect(vm.summaryCount == 4)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 125)
+        #expect(vm.filteredMonthlyAggregation?.isComplete == true)
+        vm.activeFilter = .active
+        #expect(vm.summaryCount == 3)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 125)
+        vm.activeFilter = .trial
+        #expect(vm.summaryCount == 1)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 0)
+    }
+
+    @Test("Only price sorting requires rates for visible foreign rows outside current obligations")
+    func excludedForeignRowsOnlyNeedRatesForSorting() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let now = try scheduleDate(2026, 3, 15)
+        let provider = RecordingExchangeRateProvider(responses: [.success(snapshot(rubRate: 100))])
+        let repository = InMemoryRecurringItemRepository(items: [
+            item(title: "Paid", amount: 150, currencyCode: "RUB", startDate: now, nextChargeDate: now),
+            item(title: "Trial", amount: 2, currencyCode: "USD", status: .trial, startDate: now, nextChargeDate: now),
+            item(title: "Paused", amount: 1, currencyCode: "USD", status: .paused, startDate: now, nextChargeDate: now)
+        ])
+        let vm = LibraryViewModel(
+            getLibraryItems: GetLibraryItems(repository: repository),
+            deleteRecurringItem: DeleteRecurringItem(repository: repository),
+            preferences: fixture.repository, exchangeRateProvider: provider,
+            now: { now }, timeZone: { .gmt }
+        )
+        vm.load()
+        await refresh(vm)
+        #expect(await provider.requests() == 0)
+        #expect(vm.summaryCount == 3)
+        #expect(vm.filteredMonthlyAggregation?.isComplete == true)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 150)
+        #expect(vm.fxResult == nil)
+        let revision = vm.aggregationRevision
+        vm.sortOrder = .amountAsc
+        #expect(vm.aggregationRevision > revision)
+        await refresh(vm)
+        #expect(await provider.requests() == 1)
+        #expect(vm.filteredItems.map(\.title) == ["Paused", "Paid", "Trial"])
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 150)
+        #expect(vm.filteredMonthlyAggregation?.rateMetadata == nil)
+        #expect(vm.fxResult == nil)
+    }
+
+    @Test("Sorting the separate archive requests rates once without converting the domestic subtotal")
+    func archiveAmountSortSchedulesRatesOnce() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let now = try scheduleDate(2026, 3, 15)
+        let revisions = ExchangeRateRevisions()
+        let provider = RecordingExchangeRateProvider(
+            responses: [.success(snapshot(rubRate: 100))], revisions: revisions
+        )
+        let current = item(title: "Current", amount: 150, currencyCode: "RUB", startDate: now, nextChargeDate: now)
+        let local = item(title: "Local", amount: 120, currencyCode: "RUB", status: .archived,
+                         startDate: now, nextChargeDate: now, archivedAt: now)
+        let foreign = item(title: "Foreign", amount: 1, currencyCode: "USD",
+                           startDate: now, nextChargeDate: now, archivedAt: now)
+        let repository = InMemoryRecurringItemRepository(items: [current, local, foreign])
+        let vm = LibraryViewModel(
+            getLibraryItems: GetLibraryItems(repository: repository),
+            deleteRecurringItem: DeleteRecurringItem(repository: repository),
+            preferences: fixture.repository, exchangeRateProvider: provider,
+            now: { now }, timeZone: { .gmt }
+        )
+        vm.load()
+        let initialRevision = vm.aggregationRevision
+        await refresh(vm)
+        #expect(await provider.requests() == 0)
+        #expect(vm.summaryCount == 1)
+        let subtotal = RecurringSpendAggregationResult.complete(
+            total: try Money(amount: 150, currencyCode: "RUB"), rateMetadata: nil
+        )
+        #expect(vm.filteredMonthlyAggregation == subtotal)
+
+        vm.sortOrder = .amountAsc
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        let sortRevision = vm.aggregationRevision
+        try #require(sortRevision == initialRevision + 1)
+        #expect(vm.subtotalStatus.showsAmount)
+        #expect(vm.sections.last?.id == "archived")
+        #expect(vm.sections.last?.items == [local, foreign])
+        await vm.refreshCurrencyAggregation(revision: sortRevision)
+        #expect(await provider.requests() == 1)
+        #expect(vm.sections.last?.items == [foreign, local])
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        #expect(vm.aggregationRevision == sortRevision)
+        #expect(vm.summaryCount == 1)
+        #expect(vm.filteredMonthlyAggregation == subtotal)
+        #expect(vm.fxResult == nil)
+
+        // A shared publication reorders the archive without scheduling another request.
+        revisions.accept(snapshot(rubRate: 140), delivery: 2)
+        #expect(vm.sections.last?.items == [local, foreign])
+        #expect(vm.aggregationRevision == sortRevision)
+        await refresh(vm)
+        #expect(await provider.requests() == 1)
+        #expect(vm.summaryCount == 1)
+        #expect(vm.filteredMonthlyAggregation == subtotal)
+        #expect(vm.fxResult == nil)
     }
 
     @Test("Expired finite items do not contribute to the current Library subtotal")
@@ -441,16 +807,16 @@ struct LibraryTotalTests {
             item(title: "Overdue", amount: 100, currencyCode: "RUB", status: .overdue, startDate: start, nextChargeDate: now),
             item(title: "Failed", amount: 100, currencyCode: "RUB", status: .failed, startDate: start, nextChargeDate: now),
             item(title: "Ends today", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now, autoRenew: false, endDate: now),
-            item(title: "Ends tomorrow", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: tomorrow, autoRenew: false, endDate: tomorrow),
-            item(title: "Legacy archivedAt", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now, archivedAt: yesterday)
+            item(title: "Ends tomorrow", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: tomorrow, autoRenew: false, endDate: tomorrow)
         ]
+        let legacy = item(title: "Legacy archivedAt", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: now, archivedAt: yesterday)
         let trial = item(title: "Trial", amount: 100, currencyCode: "RUB", status: .trial, startDate: start, nextChargeDate: now)
         let paused = item(title: "Paused", amount: 100, currencyCode: "RUB", status: .paused, startDate: start, nextChargeDate: now)
         let cancelled = item(title: "Cancelled", amount: 100, currencyCode: "RUB", status: .cancelled, startDate: start, nextChargeDate: now)
         let completed = item(title: "Completed", amount: 100, currencyCode: "RUB", startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday)
         let completedCancelled = item(title: "Completed cancelled", amount: 100, currencyCode: "RUB", status: .cancelled, startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday)
         let archived = item(title: "Archived", amount: 100, currencyCode: "RUB", status: .archived, startDate: start, nextChargeDate: yesterday, autoRenew: false, endDate: yesterday, archivedAt: yesterday)
-        let items = active + [trial, paused, cancelled, completed, completedCancelled, archived]
+        let items = active + [legacy, trial, paused, cancelled, completed, completedCancelled, archived]
         let vm = try canonicalViewModel(items: Array(items.reversed()), preferences: fixture.repository, today: today)
         vm.load()
         #expect(vm.error == nil)
@@ -458,25 +824,51 @@ struct LibraryTotalTests {
         #expect(vm.sections.map(\.title) == [String(localized: "Активные"), String(localized: "Пробные"), String(localized: "Пауза"), String(localized: "Отменённые"), String(localized: "Завершённые"), String(localized: "Архив")])
         #expect(vm.sections.flatMap(\.items).count == items.count)
         #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set(items.map(\.id)))
-        #expect(vm.filteredItems.count == items.count - 1)
-        #expect(vm.filteredMonthlyAggregation?.total?.amount == 900)
-        #expect(vm.sections.first?.items.map(\.title) == ["Active", "Due today", "Ends today", "Failed", "Overdue", "Due soon", "Ends tomorrow", "Legacy archivedAt"])
+        #expect(vm.summaryCount == 12)
+        #expect(vm.filteredItems.count == 12)
+        #expect(vm.sections.first?.items.map(\.title) == ["Active", "Due today", "Ends today", "Failed", "Overdue", "Due soon", "Ends tomorrow"])
+        let repository = InMemoryRecurringItemRepository(items: items)
+        let obligations = try GetAnalyticsCurrentObligations(repository: repository).execute(today: today)
+        let expectedTitles: Set<String> = ["Active", "Due soon", "Due today", "Overdue", "Failed", "Ends today", "Ends tomorrow"]
+        #expect(Set(obligations.map(\.title)) == expectedTitles)
+        #expect(obligations.count == 7)
+        // All rows have the same price. Check each contributor so a swap cannot pass at 700.
+        for row in items {
+            let single = try canonicalViewModel(items: [row], preferences: fixture.repository, today: today)
+            single.load()
+            let contribution: Decimal = expectedTitles.contains(row.title) ? 100 : 0
+            #expect(single.filteredMonthlyAggregation?.total?.amount == contribution, "\(row.title)")
+        }
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 700)
+        let analytics = AnalyticsViewModel(
+            getCurrentObligations: GetAnalyticsCurrentObligations(repository: repository),
+            getForecast: GetAnalyticsForecast(repository: repository),
+            preferences: fixture.repository, now: { now }, timeZone: { .gmt }
+        )
+        analytics.load()
+        #expect(analytics.screenState.includedItemCount == 7)
+        #expect(analytics.screenState.monthlyAggregation?.total?.amount == 700)
+        #expect(vm.filteredMonthlyAggregation == analytics.screenState.monthlyAggregation)
 
         vm.sortOrder = .name
         let names = vm.sections.map { $0.items.map(\.title) }
-        #expect(names == [["Active", "Due soon", "Due today", "Ends today", "Ends tomorrow", "Failed", "Legacy archivedAt", "Overdue"], ["Trial"], ["Paused"], ["Cancelled"], ["Completed", "Completed cancelled"], ["Archived"]])
-        #expect(vm.filteredMonthlyAggregation?.total?.amount == 900)
+        #expect(names == [["Active", "Due soon", "Due today", "Ends today", "Ends tomorrow", "Failed", "Overdue"], ["Trial"], ["Paused"], ["Cancelled"], ["Completed", "Completed cancelled"], ["Archived", "Legacy archivedAt"]])
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 700)
 
         vm.activeFilter = .active
         #expect(vm.sections.count == 1)
         #expect(vm.sections.first?.title == nil)
         #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set((active + [completed]).map(\.id)))
+        #expect(vm.summaryCount == 8)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 700)
         vm.activeFilter = .cancelled
         #expect(vm.sections.first?.title == nil)
         #expect(Set(vm.sections.flatMap(\.items).map(\.id)) == Set([cancelled.id, completedCancelled.id]))
         vm.activeFilter = .archived
         #expect(vm.sections.first?.title == nil)
-        #expect(vm.sections.flatMap(\.items) == [archived])
+        #expect(vm.sections.flatMap(\.items) == [archived, legacy])
+        #expect(vm.summaryCount == 0)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 0)
     }
 
     @Test("Default sections omit empty groups even when the archive is the only group")
@@ -584,7 +976,11 @@ struct LibraryTotalTests {
         )
 
         vm.load()
+        #expect(vm.fxResult?.isPreview == true)
         await refresh(vm)
+        #expect(vm.fxResult?.isPreview == false)
+        #expect(vm.fxResult?.completeness == .complete)
+        #expect(!vm.isRefreshingFX)
         await refresh(vm)
 
         #expect(await provider.requests() == 1)
@@ -1046,10 +1442,14 @@ struct LibraryTotalTests {
         }
 
         #expect(vm.filteredItems.map(\.title) == ["Paused Match", "Match USD", "Match RUB"])
+        #expect(vm.subtotalStatus.showsAmount)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 300)
 
         vm.activeFilter = .paused
 
         #expect(vm.filteredItems.map(\.title) == ["Paused Match"])
+        #expect(vm.subtotalStatus.lines.isEmpty)
+        #expect(vm.filteredMonthlyAggregation?.total?.amount == 0)
         #expect(await provider.requests() == 1)
     }
 

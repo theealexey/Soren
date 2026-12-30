@@ -395,6 +395,9 @@ struct CalendarCurrencyAggregationTests {
         await staleVM.refreshCurrencyAggregation(revision: staleVM.aggregationRevision)
         #expect(staleVM.monthlyAggregation?.rateMetadata?.freshness == .stale(age: age))
         #expect(staleVM.selectedDayAggregation?.rateMetadata?.freshness == .stale(age: age))
+        #expect(staleVM.monthStatus.lines.count == 1)
+        #expect(freshVM.monthStatus.lines.isEmpty)
+
     }
 
     @Test("A stale snapshot without a successful foreign Calendar conversion has no metadata")
@@ -476,13 +479,16 @@ struct CalendarCurrencyAggregationTests {
             .success(sharedSnapshot, delay: .zero),
             .success(sharedSnapshot, delay: .zero)
         ])
-        let vm = viewModel(
-            items: [
-                item(title: "IVI", amount: 299, currencyCode: "RUB", chargeDate: chargeDate),
-                item(title: "Apple TV+", amount: usd, currencyCode: "USD", chargeDate: chargeDate)
-            ],
+        let originals = [
+            item(title: "IVI", amount: 299, currencyCode: "RUB", chargeDate: chargeDate),
+            item(title: "Apple TV+", amount: usd, currencyCode: "USD", chargeDate: chargeDate)
+        ]
+        let repository = InMemoryRecurringItemRepository(items: originals)
+        let vm = CalendarViewModel(
+            repository: repository,
             preferences: fixture.repository,
-            provider: provider
+            exchangeRateProvider: provider,
+            now: { CalendarViewModel.cal.date(from: DateComponents(year: 2026, month: 10, day: 4)) ?? .distantPast }
         )
 
         vm.load()
@@ -490,24 +496,35 @@ struct CalendarCurrencyAggregationTests {
         await vm.refreshCurrencyAggregation(revision: vm.aggregationRevision)
         let selectedBefore = vm.selectedDate
         let monthBefore = vm.displayedMonth
+        let originalMetadata = SpendAggregationRateMetadata(snapshot: sharedSnapshot)
+        #expect(vm.monthlyAggregation?.rateMetadata == originalMetadata)
+        #expect(await provider.requests() == 1)
 
         fixture.save(currencyCode: "USD")
         vm.load(forceReload: true)
-        guard case let .partial(initialUSDTotal, initialMissingCodes, _) = vm.monthlyAggregation else {
-            Issue.record("Expected a safe partial result before the new calculation loads rates")
-            return
-        }
-        #expect(initialUSDTotal.amount == usd)
-        #expect(initialMissingCodes == ["RUB"])
+        // The retained USD-base quote covers both currencies before the next provider call.
+        let expectedUSD = usd + Decimal(299) / rubRate
+        let expected = RecurringSpendAggregationResult.complete(
+            total: try Money(amount: expectedUSD, currencyCode: "USD"),
+            rateMetadata: originalMetadata
+        )
+        #expect(vm.reportingCurrencyCode == "USD")
+        #expect(vm.monthlyAggregation == expected)
+        #expect(vm.selectedDayAggregation == expected)
+        #expect(vm.monthlyAggregation?.missingCurrencyCodes == [])
+        #expect(vm.fxResult?.isPreview == false)
+        #expect(vm.appliedFXRevision == nil)
+        #expect(await provider.requests() == 1)
 
         await vm.refreshCurrencyAggregation(revision: vm.aggregationRevision)
 
-        let expectedUSD = usd + Decimal(299) / rubRate
+        #expect(await provider.requests() == 2)
         #expect(vm.reportingCurrencyCode == "USD")
-        #expect(vm.monthlyAggregation?.total?.amount == expectedUSD)
-        #expect(vm.selectedDayAggregation?.total?.amount == expectedUSD)
+        #expect(vm.monthlyAggregation == expected)
+        #expect(vm.selectedDayAggregation == expected)
         #expect(vm.selectedDate == selectedBefore)
         #expect(vm.displayedMonth == monthBefore)
+        #expect(repository.items == originals)
         #expect(vm.selectedDayCharges.map(\.amount).sorted() == [299, usd].sorted())
         #expect(vm.selectedDayCharges.map(\.currencyCode).sorted() == ["RUB", "USD"].sorted())
     }
@@ -535,6 +552,7 @@ struct CalendarCurrencyAggregationTests {
 
         vm.load()
         let firstRevision = vm.aggregationRevision
+        #expect(!vm.monthStatus.showsAmount)
         let firstRefresh = Task {
             await vm.refreshCurrencyAggregation(revision: firstRevision)
         }
@@ -546,7 +564,10 @@ struct CalendarCurrencyAggregationTests {
         fixture.save(currencyCode: "USD")
         vm.load(forceReload: true)
         let secondRevision = vm.aggregationRevision
+        #expect(!vm.monthStatus.showsAmount)
         await vm.refreshCurrencyAggregation(revision: secondRevision)
+        #expect(vm.monthStatus.showsAmount)
+        #expect(vm.monthStatus.lines.isEmpty)
         await firstRefresh.value
 
         let expected = usd + Decimal(299) / secondRate
@@ -572,6 +593,7 @@ struct CalendarCurrencyAggregationTests {
         )
         vm.load()
         let revision = vm.aggregationRevision
+        #expect(vm.fxResult?.isPreview == true)
 
         let first = Task { await vm.refreshCurrencyAggregation(revision: revision) }
         let second = Task { await vm.refreshCurrencyAggregation(revision: revision) }
@@ -581,6 +603,9 @@ struct CalendarCurrencyAggregationTests {
         let requestCount = await provider.requests()
         #expect(requestCount == 1)
         #expect(vm.monthlyAggregation?.total?.amount == 800)
+        #expect(vm.fxResult?.isPreview == false)
+        #expect(vm.fxResult?.completeness == .complete)
+        #expect(!vm.isRefreshingFX)
     }
 
     @Test("Cancelled and archived items stay excluded while active finite history follows existing rules")

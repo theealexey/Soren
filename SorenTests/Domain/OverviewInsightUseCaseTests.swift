@@ -227,7 +227,7 @@ struct OverviewInsightUseCaseTests {
 
     @Test("Complete mixed-currency same-day total is converted")
     func sameDayCompleteFXTotal() async throws {
-        let insight = try await execute(
+        let result = try await executeResult(
             items: [
                 item(id: 1, amount: 1, currencyCode: "USD", nextChargeDate: day(2)),
                 item(id: 2, amount: 100, nextChargeDate: day(2)),
@@ -236,10 +236,11 @@ struct OverviewInsightUseCaseTests {
             exchangeRateSnapshot: snapshot(rates: ["RUB": 100])
         )
 
-        guard case let .attention(.sameDayRenewals(details))? = insight else {
+        guard case let .attention(.sameDayRenewals(details))? = result.insight else {
             Issue.record("Expected same-day attention")
             return
         }
+        #expect(result.aggregation?.rateMetadata != nil)
         #expect(details.total?.amount == 400)
         #expect(details.total?.currencyCode == "RUB")
     }
@@ -453,7 +454,7 @@ struct OverviewInsightUseCaseTests {
 
     @Test("Complete mixed-currency dense-week total is converted")
     func denseWeekCompleteFXTotal() async throws {
-        let insight = try await execute(
+        let result = try await executeResult(
             items: [
                 item(id: 1, amount: 1, currencyCode: "USD", nextChargeDate: day(1)),
                 item(id: 2, amount: 100, nextChargeDate: day(3)),
@@ -462,7 +463,8 @@ struct OverviewInsightUseCaseTests {
             exchangeRateSnapshot: snapshot(rates: ["RUB": 100])
         )
 
-        guard case let .denseWeek(details)? = insight else {
+        #expect(result.aggregation?.rateMetadata != nil)
+        guard case let .denseWeek(details)? = result.insight else {
             Issue.record("Expected dense week")
             return
         }
@@ -808,9 +810,21 @@ private extension OverviewInsightUseCaseTests {
         reportingCurrencyCode: String = "RUB",
         exchangeRateSnapshot: ExchangeRateSnapshot? = nil
     ) async throws -> OverviewInsight? {
+        try await executeResult(items: items, today: today, calendar: calendar,
+                                reportingCurrencyCode: reportingCurrencyCode,
+                                exchangeRateSnapshot: exchangeRateSnapshot).insight
+    }
+
+    func executeResult(
+        items: [RecurringItem],
+        today: Date? = nil,
+        calendar: Calendar? = nil,
+        reportingCurrencyCode: String = "RUB",
+        exchangeRateSnapshot: ExchangeRateSnapshot? = nil
+    ) async throws -> OverviewInsightResult {
         let repository = await OverviewInsightRepositoryStub(items: items)
         let useCase = OverviewInsightUseCase(repository: repository)
-        return try await useCase.execute(
+        return try await useCase.executeResult(
             today: canonicalFixtureDay(today ?? self.today, calendar: calendar ?? self.calendar),
             calendar: BillingCivilDay.calendar,
             reportingCurrencyCode: reportingCurrencyCode,

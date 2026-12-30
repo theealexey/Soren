@@ -176,6 +176,7 @@ struct CalendarMonthSummary: View {
     @ScaledMetric(relativeTo: .subheadline) private var labelSize = 13.0
     @ScaledMetric(relativeTo: .headline) private var amountSize = 20.0
     let aggregation: RecurringSpendAggregationResult?
+    var status = MetricStatus(nil)
     let hasEvents: Bool
     let availableWidth: CGFloat
 
@@ -197,14 +198,24 @@ struct CalendarMonthSummary: View {
                     }
                 }
             }
-            if let aggregation { explanation(aggregation) }
-            if !hasEvents {
+            if !status.lines.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(status.lines, id: \.self) { line in
+                        Text(verbatim: line).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .font(.system(size: labelSize, weight: .regular))
+                .foregroundStyle(SoftClubColor.textSecondary)
+                .accessibilitySortPriority(status.isPartial ? 1 : 0)
+            }
+            if !hasEvents, aggregation != nil {
                 Text(String(localized: "calendar.emptyMonth"))
                     .font(.system(size: labelSize, weight: .regular))
                     .foregroundStyle(SoftClubColor.textSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     private var title: some View {
@@ -214,7 +225,8 @@ struct CalendarMonthSummary: View {
     }
 
     private var amountText: String? {
-        aggregation?.total.map { AmountLabel($0.amount, currency: $0.currencyCode).formattedAmount }
+        guard status.showsAmount else { return nil }
+        return aggregation?.total.map { AmountLabel($0.amount, currency: $0.currencyCode).formattedAmount }
     }
 
     @ViewBuilder private func total(size: CGFloat) -> some View {
@@ -222,32 +234,6 @@ struct CalendarMonthSummary: View {
             CalendarAmountText(value: amountText, size: size)
         } else {
             Text("—").foregroundStyle(SoftClubColor.textSecondary)
-        }
-    }
-
-    @ViewBuilder private func explanation(_ aggregation: RecurringSpendAggregationResult) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            switch aggregation {
-            case let .complete(_, metadata):
-                staleRate(metadata)
-            case let .partial(_, missingCodes, metadata):
-                Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                staleRate(metadata)
-            case let .unavailable(_, missingCodes, _, metadata):
-                Text(String(localized: "Курсы валют недоступны"))
-                if !missingCodes.isEmpty {
-                    Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                }
-                staleRate(metadata)
-            }
-        }
-        .font(.system(size: labelSize, weight: .regular))
-        .foregroundStyle(SoftClubColor.textSecondary)
-    }
-
-    @ViewBuilder private func staleRate(_ metadata: SpendAggregationRateMetadata?) -> some View {
-        if let metadata, case .stale = metadata.freshness {
-            Text(String(localized: "По сохранённому курсу"))
         }
     }
 }

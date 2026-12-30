@@ -6,6 +6,7 @@ import SwiftUI
 /// the native Liquid Glass navigation shared by all tabs.
 struct RootView: View {
     @Environment(AppContainer.self) private var container
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(AppState.self) private var appState
     @State private var selectedTab: AppTab = Self.initialTab
     @State private var visitedTabs: Set<AppTab> = [Self.initialTab]
@@ -36,6 +37,9 @@ struct RootView: View {
         Binding(
             get: { selectedTab },
             set: { tab in
+                if selectedTab != tab, visitedTabs.contains(tab) {
+                    container.reactivate(tab)
+                }
                 visitedTabs.insert(tab)
                 selectedTab = tab
             }
@@ -79,6 +83,9 @@ struct RootView: View {
             activeSheet = .addSubscription(container.makeAddSubscriptionViewModel())
         })
         .environment(\.navigateToItem, NavigateToItemAction { activeSheet = .itemDetails($0) })
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { container.reactivate(selectedTab) }
+        }
         .sheet(item: $activeSheet, onDismiss: { container.itemsVersion += 1 }, content: sheetContent)
     }
 

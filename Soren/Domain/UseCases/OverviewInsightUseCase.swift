@@ -27,15 +27,27 @@ where Repository: RecurringItemRepository, Repository: Sendable {
         reportingCurrencyCode: String,
         exchangeRateSnapshot: ExchangeRateSnapshot?
     ) async throws -> OverviewInsight? {
+        try await executeResult(
+            today: today, calendar: calendar, reportingCurrencyCode: reportingCurrencyCode,
+            exchangeRateSnapshot: exchangeRateSnapshot
+        ).insight
+    }
+
+    func executeResult(
+        today: Date,
+        calendar: Calendar,
+        reportingCurrencyCode: String,
+        exchangeRateSnapshot: ExchangeRateSnapshot?
+    ) async throws -> OverviewInsightResult {
         let fetchedItems = try await repository.fetchAll()
         let bounds = try DateBounds(today: today, calendar: calendar)
-        let eligibleItems = eligibleItems(
+        let eligibleItems = Self.eligibleItems(
             from: deduplicatedItems(fetchedItems),
             today: bounds.startOfToday,
             calendar: calendar
         )
 
-        guard !eligibleItems.isEmpty else { return nil }
+        guard !eligibleItems.isEmpty else { return OverviewInsightResult(insight: nil, aggregation: nil) }
 
         if let trialAttention = trialEndingAttention(
             in: eligibleItems,
@@ -43,7 +55,7 @@ where Repository: RecurringItemRepository, Repository: Sendable {
             endExclusive: bounds.trialAttentionEnd,
             calendar: calendar
         ) {
-            return .attention(.trialEnding(trialAttention))
+            return OverviewInsightResult(insight: .attention(.trialEnding(trialAttention)), aggregation: nil)
         }
 
         let upcomingEvents = try nearestChargeEvents(
@@ -60,7 +72,7 @@ where Repository: RecurringItemRepository, Repository: Sendable {
             exchangeRateSnapshot: exchangeRateSnapshot,
             calendar: calendar
         ) {
-            return .attention(.sameDayRenewals(sameDayAttention))
+            return sameDayAttention
         }
 
         if let denseWeek = try denseWeek(
@@ -69,7 +81,7 @@ where Repository: RecurringItemRepository, Repository: Sendable {
             exchangeRateSnapshot: exchangeRateSnapshot,
             calendar: calendar
         ) {
-            return .denseWeek(denseWeek)
+            return denseWeek
         }
 
         return try annualScale(
@@ -132,7 +144,7 @@ private extension OverviewInsightUseCase {
         return lhs.amount < rhs.amount
     }
 
-    func eligibleItems(
+    static func eligibleItems(
         from items: [RecurringItem],
         today: Date,
         calendar: Calendar
@@ -171,11 +183,11 @@ private extension OverviewInsightUseCase {
             itemID: item.id,
             itemTitle: item.title,
             trialEndDate: trialEndDate,
-            renewalTerms: provenRenewalTerms(for: item, calendar: calendar)
+            renewalTerms: Self.provenRenewalTerms(for: item, calendar: calendar)
         )
     }
 
-    func provenRenewalTerms(
+    static func provenRenewalTerms(
         for item: RecurringItem,
         calendar: Calendar
     ) -> OverviewInsight.RenewalTerms? {
@@ -248,22 +260,24 @@ private extension OverviewInsightUseCase {
         reportingCurrencyCode: String,
         exchangeRateSnapshot: ExchangeRateSnapshot?,
         calendar: Calendar
-    ) throws -> OverviewInsight.SameDayRenewals? {
+    ) throws -> OverviewInsightResult? {
         let qualifyingGroups = Dictionary(grouping: events, by: \.date)
             .filter { $0.value.count >= 3 }
             .sorted { $0.key < $1.key }
 
         guard let (chargeDate, matchingEvents) = qualifyingGroups.first else { return nil }
-        return OverviewInsight.SameDayRenewals(
+        let aggregation = try chargeAggregation(
+            for: matchingEvents,
+            reportingCurrencyCode: reportingCurrencyCode,
+            exchangeRateSnapshot: exchangeRateSnapshot,
+            calendar: calendar
+        )
+        let details = OverviewInsight.SameDayRenewals(
             chargeDate: chargeDate,
             itemIDs: sortedIDs(in: matchingEvents),
-            total: try completeTotal(
-                for: matchingEvents,
-                reportingCurrencyCode: reportingCurrencyCode,
-                exchangeRateSnapshot: exchangeRateSnapshot,
-                calendar: calendar
-            )
+            total: aggregation?.isComplete == true ? aggregation?.total : nil
         )
+        return OverviewInsightResult(insight: .attention(.sameDayRenewals(details)), aggregation: aggregation)
     }
 }
 
@@ -297,7 +311,7 @@ private extension OverviewInsightUseCase {
         reportingCurrencyCode: String,
         exchangeRateSnapshot: ExchangeRateSnapshot?,
         calendar: Calendar
-    ) throws -> OverviewInsight.DenseWeek? {
+    ) throws -> OverviewInsightResult? {
         let candidateStartDates = Array(Set(events.map(\.date))).sorted()
         let candidates = try candidateStartDates.compactMap { startDate -> OverviewDenseWeekCandidate? in
             guard let endDate = calendar.date(byAdding: .day, value: 7, to: startDate) else {
@@ -337,21 +351,41 @@ private extension OverviewInsightUseCase {
             return nil
         }
 
-        return OverviewInsight.DenseWeek(
+        let aggregation = try chargeAggregation(
+            for: selected.events,
+            reportingCurrencyCode: reportingCurrencyCode,
+            exchangeRateSnapshot: exchangeRateSnapshot,
+            calendar: calendar
+        )
+        let details = OverviewInsight.DenseWeek(
             firstChargeDate: firstDate,
             lastChargeDate: lastDate,
             itemIDs: selected.order.itemIDs,
-            total: try completeTotal(
-                for: selected.events,
-                reportingCurrencyCode: reportingCurrencyCode,
-                exchangeRateSnapshot: exchangeRateSnapshot,
-                calendar: calendar
-            )
+            total: aggregation?.isComplete == true ? aggregation?.total : nil
         )
+        return OverviewInsightResult(insight: .denseWeek(details), aggregation: aggregation)
     }
 }
 
 // MARK: - Annual Scale
+
+extension OverviewInsightUseCase {
+    /// The public insight is nil both for missing FX and for unprovable obligations.
+    /// Use the same annual inputs as selection, without limiting them to upcoming events.
+    static func annualScaleRequiresExchangeRates(
+        for items: [RecurringItem],
+        today: Date,
+        calendar: Calendar,
+        reportingCurrencyCode: String
+    ) -> Bool {
+        guard let target = try? Money.normalizeCurrencyCode(reportingCurrencyCode),
+              items.contains(where: { $0.currencyCode != target }) else { return false }
+        let eligible = eligibleItems(from: items, today: today, calendar: calendar)
+        guard let projections = try? annualProjections(for: eligible, date: today, calendar: calendar)
+        else { return false }
+        return projections.contains { $0.currencyCode != target && $0.amount > 0 }
+    }
+}
 
 private extension OverviewInsightUseCase {
     func annualScale(
@@ -360,7 +394,25 @@ private extension OverviewInsightUseCase {
         exchangeRateSnapshot: ExchangeRateSnapshot?,
         range: Range<Date>,
         calendar: Calendar
-    ) throws -> OverviewInsight? {
+    ) throws -> OverviewInsightResult {
+        guard let projections = try Self.annualProjections(for: items, date: range.lowerBound, calendar: calendar)
+        else { return OverviewInsightResult(insight: nil, aggregation: nil) }
+
+        let result = aggregateSpend.execute(
+            projections: projections,
+            reportingCurrencyCode: reportingCurrencyCode,
+            snapshot: exchangeRateSnapshot,
+            range: range
+        )
+        guard case let .complete(total, _) = result, total.amount > 0 else {
+            return OverviewInsightResult(insight: nil, aggregation: result)
+        }
+        return OverviewInsightResult(insight: .annualScale(total), aggregation: result)
+    }
+
+    static func annualProjections(
+        for items: [RecurringItem], date: Date, calendar: Calendar
+    ) throws -> [RecurringSpendProjection]? {
         let projections = try items.compactMap { item -> RecurringSpendProjection? in
             let money: Money
             let billingCycle: BillingCycle
@@ -385,25 +437,17 @@ private extension OverviewInsightUseCase {
             }
 
             return RecurringSpendProjection(
-                date: range.lowerBound,
+                date: date,
                 amount: try billingCycle.annualEquivalent(for: money.amount),
                 currencyCode: money.currencyCode
             )
         }
 
         guard projections.count == items.count else { return nil }
-
-        let result = aggregateSpend.execute(
-            projections: projections,
-            reportingCurrencyCode: reportingCurrencyCode,
-            snapshot: exchangeRateSnapshot,
-            range: range
-        )
-        guard case let .complete(total, _) = result, total.amount > 0 else { return nil }
-        return .annualScale(total)
+        return projections
     }
 
-    func isValid(_ billingCycle: BillingCycle) -> Bool {
+    static func isValid(_ billingCycle: BillingCycle) -> Bool {
         if case let .custom(days) = billingCycle {
             return days > 0
         }
@@ -414,12 +458,12 @@ private extension OverviewInsightUseCase {
 // MARK: - Complete Money Aggregation
 
 private extension OverviewInsightUseCase {
-    func completeTotal(
+    func chargeAggregation(
         for events: [OverviewInsightChargeEvent],
         reportingCurrencyCode: String,
         exchangeRateSnapshot: ExchangeRateSnapshot?,
         calendar: Calendar
-    ) throws -> Money? {
+    ) throws -> RecurringSpendAggregationResult? {
         guard let firstDate = events.first?.date,
               let lastDate = events.last?.date,
               events.allSatisfy({ $0.item.amount >= 0 }),
@@ -444,8 +488,7 @@ private extension OverviewInsightUseCase {
             snapshot: exchangeRateSnapshot,
             range: firstDate..<rangeEnd
         )
-        guard case let .complete(total, _) = result else { return nil }
-        return total
+        return result
     }
 
     func sortedIDs(in events: [OverviewInsightChargeEvent]) -> [UUID] {

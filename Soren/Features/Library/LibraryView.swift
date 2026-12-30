@@ -29,7 +29,7 @@ struct LibraryView: View {
         .toolbarBackgroundVisibility(.hidden, for: .navigationBar)
         .toolbar { libraryToolbar }
         .tint(SoftClubColor.textPrimary)
-        .task(id: container.refreshIdentity) {
+        .task(id: container.refreshIdentity(for: .subscriptions)) {
             if viewModel == nil { viewModel = container.makeLibraryViewModel() }
             viewModel?.load()
         }
@@ -150,8 +150,7 @@ struct LibraryView: View {
                 loadedLibrary(vm)
             }
         }
-        .task(id: vm.aggregationRevision) {
-            let revision = vm.aggregationRevision
+        .task(id: vm.aggregationRevision) { [revision = vm.aggregationRevision] in
             await vm.refreshCurrencyAggregation(revision: revision)
         }
     }
@@ -236,7 +235,7 @@ struct LibraryView: View {
         .scrollContentBackground(.hidden)
         .background(SoftClubColor.canvas)
         .refreshable {
-            vm.load()
+            await vm.refresh()
         }
     }
 
@@ -246,7 +245,9 @@ struct LibraryView: View {
                 accessibilityHeader
             }
             collectionControls(vm)
-            summary(vm)
+            if vm.activeFilter != .archived {
+                summary(vm)
+            }
         }
         .padding(.bottom, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -448,10 +449,29 @@ struct LibraryView: View {
 
     private func summary(_ vm: LibraryViewModel) -> some View {
         Group {
-            if dynamicTypeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 4) {
-                    summaryCount(vm)
-                    summaryAmount(vm, alignment: .leading)
+            if dynamicTypeSize.isAccessibilitySize || !vm.subtotalStatus.lines.isEmpty {
+                VStack(alignment: .leading, spacing: dynamicTypeSize.isAccessibilitySize ? 4 : 3) {
+                    if dynamicTypeSize.isAccessibilitySize {
+                        summaryCount(vm)
+                        summaryAmount(vm, alignment: .leading)
+                    } else {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                summaryCount(vm).fixedSize()
+                                Spacer(minLength: 12)
+                                summaryAmount(vm, alignment: .trailing).fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                summaryCount(vm)
+                                summaryAmount(vm, alignment: .leading)
+                            }
+                        }
+                    }
+                    ForEach(vm.subtotalStatus.lines, id: \.self) { line in
+                        Text(verbatim: line)
+                            .accessibilitySortPriority(vm.subtotalStatus.isPartial ? 1 : 0)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -468,7 +488,7 @@ struct LibraryView: View {
     }
 
     private func summaryCount(_ vm: LibraryViewModel) -> some View {
-        Text(verbatim: String(localized: "\(vm.filteredItems.count) подписок"))
+        Text(verbatim: String(localized: "\(vm.summaryCount) подписок"))
     }
 
     @ViewBuilder
@@ -476,11 +496,10 @@ struct LibraryView: View {
         _ vm: LibraryViewModel,
         alignment: HorizontalAlignment
     ) -> some View {
-        if vm.normalizationError != nil {
-            Text(String(localized: "normalization.unavailable"))
-        } else if let aggregation = vm.filteredMonthlyAggregation {
+        let status = vm.subtotalStatus
+        if status.showsAmount, let aggregation = vm.filteredMonthlyAggregation {
             VStack(alignment: alignment, spacing: 3) {
-                if let total = aggregation.total, total.amount > .zero {
+                if let total = aggregation.total, total.amount > .zero || status.isPartial {
                     HStack(alignment: .firstTextBaseline, spacing: 3) {
                         Text(verbatim: NormalizedMoneyFormatter.string(
                             amount: total.amount,
@@ -492,33 +511,9 @@ struct LibraryView: View {
                         Text(String(localized: "мес"))
                     }
                 }
-
-                switch aggregation {
-                case let .complete(_, metadata):
-                    staleRateLabel(metadata)
-
-                case let .partial(_, missingCodes, metadata):
-                    Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                    staleRateLabel(metadata)
-
-                case let .unavailable(_, missingCodes, _, metadata):
-                    if missingCodes.isEmpty {
-                        Text(String(localized: "Курсы валют недоступны"))
-                    } else {
-                        Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                    }
-                    staleRateLabel(metadata)
-                }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func staleRateLabel(_ metadata: SpendAggregationRateMetadata?) -> some View {
-        if let metadata, case .stale = metadata.freshness {
-            Text(String(localized: "По сохранённому курсу"))
-                .foregroundStyle(SoftClubColor.textSecondary)
+        } else if !status.lines.isEmpty || vm.filteredMonthlyAggregation != nil {
+            Text("—")
         }
     }
 

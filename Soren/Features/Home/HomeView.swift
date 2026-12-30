@@ -21,7 +21,7 @@ struct HomeView: View {
                 LoadingStateView()
             }
         }
-        .task(id: container.refreshIdentity) {
+        .task(id: container.refreshIdentity(for: .overview)) {
             let viewModel: HomeViewModel
             if let existing = self.viewModel {
                 viewModel = existing
@@ -74,6 +74,7 @@ struct HomeView: View {
 
             MonthlyPlanHeroView(
                 presentation: viewModel.monthlyPlan,
+                status: viewModel.planStatus,
                 monthSchedule: viewModel.monthSchedule,
                 contentWidth: max(0, contentWidth - 40)
             )
@@ -153,6 +154,7 @@ private struct MonthlyPlanHeroView: View {
     @ScaledMetric(relativeTo: .body) private var countSize: CGFloat = 16
 
     let presentation: MonthlyPlanHeroPresentation
+    let status: MetricStatus
     let monthSchedule: MonthSchedulePresentation?
     let contentWidth: CGFloat
 
@@ -165,6 +167,9 @@ private struct MonthlyPlanHeroView: View {
                 statementContent
             }
 
+            if presentation.primaryStyle == .financialValue {
+                diagnostics.padding(.top, status.lines.isEmpty ? 0 : 8)
+            }
             Spacer(minLength: 0)
 
             if let monthSchedule {
@@ -202,14 +207,27 @@ private struct MonthlyPlanHeroView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private var diagnostics: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ForEach(status.lines, id: \.self) { line in
+                Text(verbatim: line)
+                    .font(.subheadline)
+                    .foregroundStyle(SoftClubColor.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
     private var statementContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(verbatim: presentation.primary)
+            Text(verbatim: status.isPending ? presentation.title : presentation.primary)
                 .font(.title3.weight(.medium))
                 .foregroundStyle(SoftClubColor.textPrimary)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if !presentation.leadingSupport.isEmpty {
+            if !status.lines.isEmpty {
+                diagnostics
+            } else if !presentation.leadingSupport.isEmpty {
                 Text(verbatim: presentation.leadingSupport)
                     .font(.subheadline)
                     .foregroundStyle(SoftClubColor.textSecondary)

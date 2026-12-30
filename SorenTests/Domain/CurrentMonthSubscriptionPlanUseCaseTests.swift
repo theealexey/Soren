@@ -428,6 +428,40 @@ struct CurrentMonthSubscriptionPlanUseCaseTests {
         #expect(plan.plannedTotal.currencyCode == "RUB")
     }
 
+    @Test("Complete plan keeps stale conversion metadata only on the amount that consumed it")
+    func stalePlanMetadata() async throws {
+        let rates = ExchangeRateSnapshot(
+            exchangeRates: snapshot(rates: ["RUB": 90]).exchangeRates,
+            freshness: .stale(age: 25_200)
+        )
+        let result = try #require(await executeSnapshot(items: [
+            item(id: 1, amount: 10, currencyCode: "USD", nextChargeDate: date(2026, 8, 5)),
+            item(id: 2, amount: 500, nextChargeDate: date(2026, 8, 20))
+        ], exchangeRateSnapshot: rates))
+        let plan = try #require(result.plan)
+        let metadata = SpendAggregationRateMetadata(snapshot: rates)
+        #expect(plan.plannedTotal.amount == 1_400)
+        #expect(plan.remainingTotal.amount == 500)
+        #expect(plan.plannedRateMetadata == metadata)
+        #expect(plan.remainingRateMetadata == nil)
+        #expect(result.aggregation?.planned == .complete(total: plan.plannedTotal, rateMetadata: metadata))
+        #expect(result.aggregation?.remaining == .complete(total: plan.remainingTotal, rateMetadata: nil))
+    }
+
+    @Test("Unavailable foreign charges preserve missing codes and never imply successful conversion")
+    func unavailablePlanMetadata() async throws {
+        let result = try #require(await executeSnapshot(items: [
+            item(id: 1, currencyCode: "EUR")
+        ], exchangeRateSnapshot: snapshot(rates: ["RUB": 90])))
+        let aggregation = try #require(result.aggregation)
+        #expect(result.plan == nil)
+        #expect(aggregation.planned == .unavailable(
+            reportingCurrencyCode: "RUB", missingCurrencyCodes: ["EUR"],
+            reason: .noConvertibleAmounts, rateMetadata: nil
+        ))
+        #expect(aggregation.remaining == aggregation.planned)
+    }
+
     @Test("Missing FX makes the complete plan unavailable")
     func missingFXUnavailable() async throws {
         let plan = try await execute(items: [

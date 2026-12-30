@@ -768,6 +768,40 @@ struct AnalyticsCurrencyAggregationTests {
         #expect(vm.screenState.unusedMonthlyCost == nil)
     }
 
+    @Test("Unused rows stay visible but their cost requires a complete monthly total")
+    func unusedCostRequiresCompleteMonth() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let local = item(title: "Local", amount: 500, currencyCode: "RUB", usageStatus: .unused)
+        let other = item(title: "Foreign", amount: 2, currencyCode: "EUR", usageStatus: .frequentlyUsed)
+        let restored = snapshot(extraRates: ["EUR": 1], freshness: .stale(age: 25_200))
+        let provider = RecordingExchangeRateProvider(responses: [.success(snapshot()), .success(restored)])
+        let vm = viewModel(items: [local, other], preferences: fixture.repository, provider: provider)
+
+        vm.load()
+        await refresh(vm)
+        let missing = try #require(vm.screenState.monthlyAggregation)
+        #expect(missing.missingCurrencyCodes == ["EUR"])
+        #expect(!missing.isComplete)
+        #expect(vm.screenState.unusedItems.map(\.id) == [local.id])
+        #expect(vm.screenState.unusedMonthlyCost == nil)
+        #expect(vm.screenState.unusedAggregation == nil)
+
+        vm.load(forceReload: true)
+        await refresh(vm)
+        let monthly = try #require(vm.screenState.monthlyAggregation)
+        #expect(monthly.isComplete)
+        #expect(monthly.total?.amount == 680)
+        #expect(monthly.rateMetadata == SpendAggregationRateMetadata(snapshot: restored))
+        #expect(vm.screenState.unusedItems.map(\.id) == [local.id])
+        #expect(vm.screenState.unusedMonthlyCost == 500)
+        let unused = try #require(vm.screenState.unusedAggregation)
+        let localCost = try Money(amount: 500, currencyCode: "RUB")
+        #expect(unused == .complete(total: localCost, rateMetadata: nil))
+        #expect(vm.screenState.status(for: unused, active: false).lines.isEmpty)
+        #expect(await provider.requests() == 2)
+    }
+
     @Test("Trend comparison uses complete reporting-currency month values")
     func trendUsesComparableValues() async throws {
         let fixture = try preferences()
@@ -998,6 +1032,65 @@ extension AnalyticsCurrencyAggregationTests {
         } catch RateProviderError.unavailable {
             #expect(repository.allReads == 1)
         }
+    }
+
+    @Test("Library and Analytics normalize identical obligations with one fixed quotation")
+    func libraryAndAnalyticsCurrentCostParity() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let now = try canonical(2026, 10, 21)
+        let quote = ExchangeRateSnapshot(
+            exchangeRates: ExchangeRates(base: "USD", date: try canonical(2026, 10, 20),
+                                         rates: ["RUB": 90], fetchedAt: now),
+            freshness: .fresh
+        )
+        let provider = RecordingExchangeRateProvider(responses: [.success(quote), .success(quote)])
+        let local = try scheduledItem(amount: 600)
+        var annual = try scheduledItem(cycle: .annual, amount: 120, currency: "USD")
+        annual.nextChargeDate = try canonical(2026, 11, 15)
+        var trial = try scheduledItem(cycle: .annual, amount: 200, status: .trial)
+        trial.nextChargeDate = try canonical(2026, 10, 25)
+        trial.trialEndDate = trial.nextChargeDate
+        var future = try scheduledItem(amount: 400)
+        future.startDate = try canonical(2026, 11, 1)
+        future.nextChargeDate = future.startDate
+        let repository = InMemoryRecurringItemRepository(items: [local, annual, trial, future])
+        let analytics = AnalyticsViewModel(
+            getCurrentObligations: GetAnalyticsCurrentObligations(repository: repository),
+            getForecast: GetAnalyticsForecast(repository: repository),
+            preferences: fixture.repository, exchangeRateProvider: provider,
+            now: { now }, timeZone: { .gmt }
+        )
+        let library = LibraryViewModel(
+            getLibraryItems: GetLibraryItems(repository: repository),
+            deleteRecurringItem: DeleteRecurringItem(repository: repository),
+            preferences: fixture.repository, exchangeRateProvider: provider,
+            now: { now }, timeZone: { .gmt }
+        )
+        library.load()
+        analytics.load()
+        await library.refreshCurrencyAggregation(revision: library.aggregationRevision)
+        await refresh(analytics)
+        // 600 RUB/month + (120 USD/year / 12) × 90 RUB/USD.
+        let expected = RecurringSpendAggregationResult.complete(
+            total: try Money(amount: 1_500, currencyCode: "RUB"),
+            rateMetadata: SpendAggregationRateMetadata(snapshot: quote)
+        )
+        #expect(library.summaryCount == 4)
+        #expect(analytics.screenState.includedItemCount == 2)
+        #expect(library.filteredMonthlyAggregation == expected)
+        #expect(analytics.screenState.monthlyAggregation == expected)
+        #expect(analytics.screenState.annualAggregation?.total?.amount == 18_000)
+        // A proven trial renewal is still a scheduled charge in all three timelines.
+        let day = try civil(2026, 10, 21)
+        let plan = try await CurrentMonthSubscriptionPlanUseCase(repository: repository).execute(
+            today: now, calendar: BillingCivilDay.calendar, reportingCurrencyCode: "RUB", exchangeRateSnapshot: quote
+        )
+        let calendar = try GetCalendarSchedule(repository: repository).execute(month: day, today: day)
+        #expect(plan?.plannedTotal.amount == 800)
+        #expect(calendar.occurrences.compactMap { $0.money?.amount } == [600, 200])
+        #expect(analytics.screenState.forecastMonths.first?.completeTotal == 800)
+        #expect(analytics.screenState.forecastMonths.count == 6)
     }
 
     @Test("Current obligations reject noncanonical billing-day inputs")
@@ -1388,6 +1481,42 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(vm.screenState.monthlyProjections[0].total == 700)
     }
 
+    @Test("Forecast-only conversion carries its own stale provenance and unions missing currencies")
+    func forecastProvenanceAcrossMonths() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        func futureTrial(_ month: Int, _ currency: String) throws -> RecurringItem {
+            var trial = try scheduledItem(cycle: .annual, status: .trial, currency: currency)
+            trial.nextChargeDate = try canonical(month == 1 ? 2027 : 2026, month, 15)
+            trial.trialEndDate = trial.nextChargeDate
+            return trial
+        }
+        let acquired = try canonical(2026, 10, 20)
+        let stale = ExchangeRateSnapshot(
+            exchangeRates: ExchangeRates(base: "USD", date: acquired.addingTimeInterval(-3_600),
+                                         rates: ["RUB": 90], fetchedAt: acquired),
+            freshness: .stale(age: 25_200)
+        )
+        let provider = RecordingExchangeRateProvider(responses: [.success(stale)])
+        let repository = try ForecastRepository([
+            futureTrial(11, "USD"), futureTrial(12, "GBP"), futureTrial(1, "EUR")
+        ])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        vm.load()
+        await refresh(vm)
+        let state = vm.screenState
+        #expect(state.monthlyAggregation?.rateMetadata == nil)
+        #expect(state.forecastMonths.count == 6)
+        #expect(state.forecastMonths.compactMap { $0.aggregation.rateMetadata } == [SpendAggregationRateMetadata(snapshot: stale)])
+        #expect(state.forecastFXResult?.metadata?.freshness == .stale(age: 25_200))
+        let gaps = state.forecastMonths.map { $0.aggregation.missingCurrencyCodes }
+        #expect(gaps == [[], [], ["GBP"], ["EUR"], [], []])
+        #expect(state.forecastMissingCurrencyCodes == ["EUR", "GBP"])
+        #expect(state.forecastFXResult?.completeness == .partial)
+        #expect(state.monthlyProjections.isEmpty)
+        #expect(state.trendComparison == nil)
+    }
+
     @Test("Forecast-only foreign charges request FX and retain incomplete results")
     func forecastOnlyCurrenciesAndMissingRates() async throws {
         let fixture = try preferences()
@@ -1405,6 +1534,8 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(vm.screenState.isEmpty == false)
         #expect(vm.screenState.monthlyProjections.isEmpty)
         #expect(vm.screenState.forecastMonths.count == 6)
+        #expect(vm.screenState.status(for: vm.screenState.monthlyAggregation, active: false).lines.isEmpty)
+        #expect(vm.screenState.forecastStatus(active: false).lines.contains { $0.contains("GBP") })
         #expect(vm.screenState.forecastMonths.allSatisfy {
             $0.aggregation.total == nil && $0.aggregation.missingCurrencyCodes == ["GBP"] && $0.completeTotal == nil
         })
@@ -1460,9 +1591,12 @@ extension AnalyticsCurrencyAggregationTests {
         let revision = vm.aggregationRevision
         let task = Task { await vm.refreshCurrencyAggregation(revision: revision) }
         await provider.waitForRequests(1)
+        #expect(vm.isRefreshingFX)
         task.cancel()
         await provider.succeedRequest(at: 0, with: snapshot())
         await task.value
+        #expect(!vm.isRecalculating)
+        #expect(vm.screenState.fxResult?.isPreview == true)
         #expect(vm.screenState.monthlyProjections.isEmpty)
         #expect(vm.screenState.forecastMonths.allSatisfy { $0.aggregation.isComplete == false })
         #expect(repository.allReads == 2)
@@ -1494,6 +1628,37 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(await provider.requests() == 0)
     }
 
+    @Test("Analytics retains the confirmed amount and quote until a replacement calculation completes")
+    func retainPublishedQuoteDuringRefresh() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        let initial = Task { await vm.refresh(sourceIdentity: sourceIdentity) }
+        await provider.waitForRequests(1)
+        let stale = snapshot(freshness: .stale(age: 21_600))
+        await provider.succeedRequest(at: 0, with: stale)
+        await initial.value
+        let previous = vm.screenState.monthlyAggregation
+        #expect(previous?.total?.amount == 900)
+        #expect(previous?.rateMetadata == SpendAggregationRateMetadata(snapshot: stale))
+
+        let reload = Task { await vm.refresh(sourceIdentity: sourceIdentity) }
+        await provider.waitForRequests(2)
+        #expect(vm.isRefreshingFX)
+        #expect(vm.screenState.monthlyAggregation == previous)
+        let retained = vm.screenState.status(for: vm.screenState.monthlyAggregation, active: vm.isRecalculating)
+        #expect(retained.showsAmount && retained.isPending)
+        #expect(retained.lines.last == MetricStatus(previous).lines.last)
+        #expect(vm.screenState.fxResult?.isPreview == false)
+        await provider.succeedRequest(at: 1, with: snapshot(rubRate: 95))
+        await reload.value
+        #expect(!vm.isRecalculating)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 950)
+        #expect(vm.screenState.fxResult?.metadata?.freshness == .fresh)
+    }
+
     @Test("Refresh and concurrent caller await one delayed FX result")
     func pullRefreshConcurrentCallersAwaitFX() async throws {
         let fixture = try preferences()
@@ -1509,6 +1674,8 @@ extension AnalyticsCurrencyAggregationTests {
         }
         await provider.waitForRequests(1)
         #expect(!ownerFinished)
+        #expect(vm.isRefreshingFX)
+        #expect(vm.screenState.fxResult?.isPreview == true)
         #expect(vm.screenState.monthlyAggregation?.total == nil)
 
         let revision = vm.aggregationRevision
@@ -1530,6 +1697,8 @@ extension AnalyticsCurrencyAggregationTests {
         await joined.value
 
         #expect(ownerFinished && joinedFinished)
+        #expect(!vm.isRecalculating)
+        #expect(vm.screenState.fxResult?.isPreview == false)
         #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 900, count: 6))
         #expect(await provider.requests() == 1)
     }
@@ -1606,6 +1775,71 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(vm.screenState.monthlyAggregation?.total?.amount == 900)
     }
 
+    // Supersession releases the public waiter before the suspended worker returns.
+    // The worker inherits this binding, so the stream ends only after its defer runs.
+    private final class RefreshLifetime: Sendable {
+        @TaskLocal static var current: RefreshLifetime?
+        private let completion: AsyncStream<Void>.Continuation
+
+        init(_ completion: AsyncStream<Void>.Continuation) {
+            self.completion = completion
+        }
+
+        deinit { completion.finish() }
+    }
+
+    @Test("Only the replacement source owns Analytics FX activity", .timeLimit(.minutes(1)), arguments: [false, true])
+    func replacementOwnsFXActivity(requiresFX: Bool) async throws {
+        let fixture = try preferences(currencyCode: "RUB")
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let repository = try ForecastRepository([scheduledItem(amount: 10, currency: "USD")])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        let (finished, completion) = AsyncStream<Void>.makeStream()
+        let original = Task {
+            await RefreshLifetime.$current.withValue(RefreshLifetime(completion)) {
+                await vm.refresh(sourceIdentity: sourceIdentity)
+            }
+        }
+        await provider.waitForRequests(1)
+        let originalRevision = vm.aggregationRevision
+        #expect(vm.isRecalculating)
+        #expect(vm.isRefreshingFX)
+
+        repository.items = try [scheduledItem(amount: 20, currency: requiresFX ? "USD" : "RUB")]
+        let identity = AnalyticsViewModel.SourceIdentity(itemsVersion: 1, temporalRevision: 0)
+        let replacement = Task { await vm.refresh(sourceIdentity: identity) }
+        if requiresFX {
+            await provider.waitForRequests(2)
+        } else {
+            await replacement.value
+        }
+        await original.value
+        #expect(vm.aggregationRevision > originalRevision)
+        #expect(await provider.isPending(0))
+        #expect(vm.isRecalculating == requiresFX)
+        #expect(vm.isRefreshingFX == requiresFX)
+        if !requiresFX {
+            #expect(vm.screenState.fxResult == nil)
+            #expect(vm.screenState.monthlyAggregation?.total?.amount == 20)
+        }
+
+        await provider.succeedRequest(at: 0, with: snapshot(rubRate: 50))
+        for await _ in finished { Issue.record("Unexpected completion payload") }
+        #expect(vm.isRecalculating == requiresFX)
+        #expect(vm.isRefreshingFX == requiresFX)
+        if requiresFX {
+            #expect(await provider.isPending(1))
+            #expect(vm.screenState.monthlyAggregation?.total == nil)
+            await provider.succeedRequest(at: 1, with: snapshot(rubRate: 100))
+            await replacement.value
+        }
+        #expect(!vm.isRecalculating)
+        #expect(!vm.isRefreshingFX)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == (requiresFX ? 2_000 : 20))
+        #expect(await provider.requests() == (requiresFX ? 2 : 1))
+    }
+
     @Test("Superseded refresh finishes before late FX and cannot publish obsolete results", arguments: [false, true])
     func pullRefreshSupersededOrCancelled(cancelFirst: Bool) async throws {
         let fixture = try preferences()
@@ -1625,6 +1859,9 @@ extension AnalyticsCurrencyAggregationTests {
         let replacement = Task { await vm.refresh(sourceIdentity: updatedIdentity) }
         await provider.waitForRequests(2)
         #expect(vm.aggregationRevision > oldRevision)
+        let replacing = vm.screenState.status(for: vm.screenState.monthlyAggregation, active: vm.isRecalculating)
+        #expect(!replacing.showsAmount)
+        #expect(replacing.isPending)
         #expect(repository.allReads == 4)
 
         await provider.succeedRequest(at: 1, with: snapshot(rubRate: 100))
@@ -1633,6 +1870,8 @@ extension AnalyticsCurrencyAggregationTests {
         await obsolete.value
 
         #expect(vm.screenState.monthlyAggregation?.total?.amount == 2_000)
+        let final = vm.screenState.status(for: vm.screenState.monthlyAggregation, active: vm.isRecalculating)
+        #expect(final.showsAmount && final.lines.isEmpty)
         #expect(vm.screenState.monthlyProjections.map(\.total) == Array(repeating: 2_000, count: 6))
         #expect(await provider.requests() == 2)
     }
@@ -1659,8 +1898,11 @@ extension AnalyticsCurrencyAggregationTests {
         await vm.refresh(sourceIdentity: sourceIdentity)
         await vm.refreshCurrencyAggregation(revision: vm.aggregationRevision)
 
+        #expect(!vm.isRecalculating)
+        #expect(vm.screenState.fxResult?.isPreview == false)
         switch kind {
         case "partial":
+            #expect(vm.screenState.fxResult?.completeness == .partial)
             guard case let .partial(total, codes, _) = vm.screenState.monthlyAggregation else {
                 Issue.record("Expected partial aggregation")
                 return
@@ -1669,6 +1911,7 @@ extension AnalyticsCurrencyAggregationTests {
             #expect(codes == ["GBP"])
             #expect(vm.screenState.monthlyProjections.isEmpty)
         case "unavailable":
+            #expect(vm.screenState.fxResult?.completeness == .unavailable)
             guard case let .unavailable(_, codes, _, _) = vm.screenState.monthlyAggregation else {
                 Issue.record("Expected unavailable aggregation")
                 return
@@ -1685,4 +1928,118 @@ extension AnalyticsCurrencyAggregationTests {
         #expect(await provider.requests() == 1)
     }
 
+}
+
+@Suite("Financial metric presentation")
+@MainActor
+struct FinancialPresentationTests {
+    private let day = Date(timeIntervalSince1970: 1_767_225_600)
+
+    private func quote(_ date: Date?, stale: Bool = true) -> ExchangeRateSnapshot {
+        ExchangeRateSnapshot(
+            exchangeRates: ExchangeRates(base: "USD", date: day, rates: ["RUB": 90], fetchedAt: day),
+            freshness: stale ? .stale(age: 30_000) : .fresh,
+            verifiedProviderDate: date
+        )
+    }
+
+    @Test func localAndConvertedMetricsRemainIndependent() throws {
+        let rub = try Money(amount: 150, currencyCode: "RUB")
+        let domestic = RecurringSpendAggregationResult.complete(total: rub, rateMetadata: nil)
+        let converted = RecurringSpendAggregationResult.complete(
+            total: rub, rateMetadata: SpendAggregationRateMetadata(snapshot: quote(day)))
+        let local = MetricStatus(domestic, active: true)
+        #expect(local.lines.isEmpty)
+        #expect(local.showsAmount)
+        #expect(MetricStatus(.complete(total: rub, rateMetadata:
+            SpendAggregationRateMetadata(snapshot: quote(day, stale: false)))).lines.isEmpty)
+        let retained = MetricStatus(converted, active: true)
+        #expect(retained.showsAmount)
+        #expect(retained.lines.count == 2)
+        #expect(retained.lines.last == MetricStatus(converted).lines.last)
+        #expect(MetricStatus(domestic, active: true).lines.isEmpty)
+        #expect(MetricStatus(converted, preview: true).showsAmount == false)
+    }
+
+    @Test func visibleGroupsUseOnlyTheirContributingRates() throws {
+        let rub = try Money(amount: 500, currencyCode: "RUB")
+        let converted = SpendAggregationRateMetadata(snapshot: quote(nil))
+        var state = AnalyticsScreenState.empty
+        state.categoryRate = converted
+        state.unusedAggregation = .complete(total: rub, rateMetadata: nil)
+        #expect(MetricStatus(metadata: state.categoryRate, active: false).lines.count == 1)
+        #expect(MetricStatus(metadata: state.topRate, active: true).lines.isEmpty)
+        #expect(state.status(for: state.unusedAggregation, active: true).lines.isEmpty)
+        #expect(!state.status(for: state.unusedAggregation, active: true).isPending)
+    }
+
+    @Test func previewCancellationAndTerminalPartial() throws {
+        let subtotal = RecurringSpendAggregationResult.partial(
+            total: try Money(amount: 30, currencyCode: "RUB"), missingCurrencyCodes: ["USD", "EUR", "USD"],
+            rateMetadata: nil)
+        let loading = MetricStatus(subtotal, active: true, preview: true)
+        #expect(loading.lines.count == 1)
+        #expect(!loading.showsAmount)
+        #expect(MetricStatus(subtotal, preview: true).lines.isEmpty)
+        let settled = MetricStatus(subtotal)
+        #expect(settled.isPartial && settled.showsAmount)
+        #expect(settled.lines.count == 2)
+        #expect(settled.lines[1].contains("EUR, USD"))
+        let strict = MetricStatus(subtotal, requiresComplete: true)
+        #expect(!strict.showsAmount && !strict.isPartial)
+        #expect(strict.lines == [settled.lines[1]])
+        let pending = MetricStatus(subtotal, active: true, preview: true, requiresComplete: true)
+        #expect(pending == loading)
+        #expect(MetricStatus(subtotal, preview: true, requiresComplete: true).lines.isEmpty)
+        let zero = try Money(amount: .zero, currencyCode: "RUB")
+        let empty = MetricStatus(.complete(total: zero, rateMetadata: nil), requiresComplete: true)
+        #expect(empty.showsAmount && empty.lines.isEmpty)
+        #expect(MetricStatus(nil, incomplete: true).lines.count == 1)
+        #expect(!MetricStatus(subtotal, incomplete: true).showsAmount)
+        #expect(MetricStatus(nil, failed: true).lines != MetricStatus(nil, incomplete: true).lines)
+    }
+
+    @Test func forecastCombinesEveryMonthAndSeparatesSchedule() throws {
+        let local = RecurringSpendAggregationResult.complete(
+            total: try Money(amount: 100, currencyCode: "RUB"), rateMetadata: nil)
+        let stale = RecurringSpendAggregationResult.complete(
+            total: try Money(amount: 190, currencyCode: "RUB"),
+            rateMetadata: SpendAggregationRateMetadata(snapshot: quote(nil)))
+        let totals: [RecurringSpendAggregationResult] = [local, stale, local, local, local, local]
+        #expect(MetricStatus(local).lines.isEmpty)
+        #expect(MetricStatus.forecast(totals, incomplete: false).lines == MetricStatus(stale).lines)
+        var broken = totals
+        for (index, code) in [(0, "USD"), (2, "EUR"), (5, "USD")] {
+            broken[index] = .unavailable(reportingCurrencyCode: "RUB", missingCurrencyCodes: [code],
+                                         reason: .noConvertibleAmounts, rateMetadata: nil)
+        }
+        let status = MetricStatus.forecast(broken, incomplete: true)
+        #expect(status.lines.contains { $0.contains("EUR, USD") })
+        #expect(status.lines.contains(MetricStatus.forecast([], incomplete: true).lines[0]))
+        #expect(!status.showsAmount)
+    }
+
+    @Test(arguments: ["ru", "en"])
+    func localizedStatus(_ language: String) throws {
+        let locale = Locale(identifier: language)
+        let path = try #require(Bundle.main.path(forResource: language, ofType: "lproj"))
+        let bundle = try #require(Bundle(path: path))
+        let rub = try Money(amount: 1, currencyCode: "RUB")
+        func result(_ date: Date?) -> RecurringSpendAggregationResult {
+            .complete(total: rub, rateMetadata: SpendAggregationRateMetadata(snapshot: quote(date)))
+        }
+        let missing = RecurringSpendAggregationResult.unavailable(
+            reportingCurrencyCode: "RUB", missingCurrencyCodes: ["EUR"],
+            reason: .noConvertibleAmounts, rateMetadata: nil)
+        let absent = MetricStatus(missing, snapshot: quote(nil), locale: locale, bundle: bundle)
+        #expect(absent.lines == [language == "ru" ? "Нет курсов для EUR" : "Missing rates for EUR"])
+        let unknown = MetricStatus(missing, locale: locale, bundle: bundle)
+        #expect(unknown.lines == [language == "ru" ? "Не удалось пересчитать: EUR" : "Couldn’t convert: EUR"])
+        let status = MetricStatus(result(nil), locale: locale, bundle: bundle)
+        #expect(status.lines == [language == "ru" ? "Дата курса неизвестна" : "Exchange rate date unknown"])
+        let date = try #require(ISO8601DateFormatter().date(from: "2020-12-31T23:59:59Z"))
+        let label = try #require(MetricStatus(result(date), locale: locale, bundle: bundle).lines.first)
+        #expect(label.contains("2020") && label.contains("31"))
+        #expect(label.hasPrefix(language == "ru" ? "По курсу от " : "Using rates from "))
+    }
 }

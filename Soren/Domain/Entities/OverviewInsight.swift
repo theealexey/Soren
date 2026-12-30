@@ -44,3 +44,9 @@ extension OverviewInsight {
         var chargeCount: Int { itemIDs.count }
     }
 }
+
+/// The selected calculation can be incomplete even when the annual tile is suppressed.
+struct OverviewInsightResult: Equatable, Sendable {
+    let insight: OverviewInsight?
+    let aggregation: RecurringSpendAggregationResult?
+}

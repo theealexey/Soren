@@ -26,9 +26,24 @@ final class AppContainer {
     var itemsVersion: Int = 0
     private(set) var temporalRevision: Int = 0
 
+    // Activation revalidates the visible tab only. Rate publications are deliberately
+    // absent from this identity: a new quote never starts another refresh.
+    private var activations: [AppTab: Int] = [:]
+
+    func reactivate(_ tab: AppTab) {
+        activations[tab, default: 0] += 1
+    }
+
+    func refreshIdentity(for tab: AppTab) -> RefreshIdentity {
+        var identity = refreshIdentity
+        identity.activation = activations[tab, default: 0]
+        return identity
+    }
+
     struct RefreshIdentity: Equatable {
         let itemsVersion: Int
         let temporalRevision: Int
+        var activation = 0
     }
 
     var refreshIdentity: RefreshIdentity {

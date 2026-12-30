@@ -20,8 +20,17 @@ actor UserDefaultsExchangeRateCache: ExchangeRateCache {
     }
 
     func load() async -> ExchangeRates? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(CodableExchangeRates.self, from: data).toDomain()
+        loadEntry()?.rates
+    }
+
+    /// Keep legacy entries readable without using their synthesized fetch date
+    /// as a quotation date. A verified quote can also arrive exactly on the second.
+    func loadEntry() -> (rates: ExchangeRates, sourceDate: Date?)? {
+        guard let data = defaults.data(forKey: key),
+              let entry = try? JSONDecoder().decode(CodableExchangeRates.self, from: data)
+        else { return nil }
+        let verified = entry.verifiedDate ?? (entry.date != entry.fetchedAt)
+        return (entry.toDomain(), verified ? entry.date : nil)
     }
 
     func save(_ rates: ExchangeRates) async {
@@ -40,12 +49,14 @@ private struct CodableExchangeRates: Codable {
     let date: Date
     let rates: [String: Decimal]
     let fetchedAt: Date
+    let verifiedDate: Bool?
 
     init(from domain: ExchangeRates) {
         self.base = domain.base
         self.date = domain.date
         self.rates = domain.rates
         self.fetchedAt = domain.fetchedAt
+        self.verifiedDate = true
     }
 
     func toDomain() -> ExchangeRates {

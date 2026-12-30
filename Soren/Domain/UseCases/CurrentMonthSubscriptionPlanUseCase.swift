@@ -90,31 +90,37 @@ where Repository: RecurringItemRepository, Repository: Sendable {
             $0.date >= bounds.startOfToday
         }
 
-        let plannedTotal = isMonetarilyComplete ? completeTotal(
-            for: plannedProjections,
+        let plannedTotal = isMonetarilyComplete ? aggregateSpend.execute(
+            projections: plannedProjections,
             reportingCurrencyCode: reportingCurrencyCode,
-            exchangeRateSnapshot: exchangeRateSnapshot,
+            snapshot: exchangeRateSnapshot,
             range: bounds.monthRange
         ) : nil
-        let remainingTotal = isMonetarilyComplete ? completeTotal(
-            for: remainingProjections,
+        let remainingTotal = isMonetarilyComplete ? aggregateSpend.execute(
+            projections: remainingProjections,
             reportingCurrencyCode: reportingCurrencyCode,
-            exchangeRateSnapshot: exchangeRateSnapshot,
+            snapshot: exchangeRateSnapshot,
             range: bounds.remainingRange
         ) : nil
 
         let plan: MonthlySubscriptionPlan?
-        if let plannedTotal, let remainingTotal {
+        if case let .complete(planned, plannedMetadata)? = plannedTotal,
+           case let .complete(remaining, remainingMetadata)? = remainingTotal {
             plan = MonthlySubscriptionPlan(
-                plannedTotal: plannedTotal,
+                plannedTotal: planned,
                 chargeCount: plannedProjections.count,
-                remainingTotal: remainingTotal,
-                remainingChargeCount: remainingProjections.count
+                remainingTotal: remaining,
+                remainingChargeCount: remainingProjections.count,
+                plannedRateMetadata: plannedMetadata,
+                remainingRateMetadata: remainingMetadata
             )
         } else {
             plan = nil
         }
 
+        let aggregation = plannedTotal.flatMap { planned in
+            remainingTotal.map { MonthlyPlanAggregation(planned: planned, remaining: $0) }
+        }
         return CurrentMonthSubscriptionPlanSnapshot(
             plan: plan,
             scheduledCharges: scheduledCharges,
@@ -122,7 +128,14 @@ where Repository: RecurringItemRepository, Repository: Sendable {
                 for: items,
                 today: bounds.startOfToday,
                 calendar: calendar
-            )
+            ),
+            aggregation: aggregation,
+            isScheduleMonetarilyComplete: isMonetarilyComplete,
+            annualScaleRequiresExchangeRates: exchangeRateSnapshot == nil
+                && OverviewInsightUseCase<Repository>.annualScaleRequiresExchangeRates(
+                    for: items, today: bounds.startOfToday, calendar: calendar,
+                    reportingCurrencyCode: reportingCurrencyCode
+                )
         )
     }
 }
@@ -233,22 +246,6 @@ private extension CurrentMonthSubscriptionPlanUseCase {
 // MARK: - Complete Money Aggregation
 
 private extension CurrentMonthSubscriptionPlanUseCase {
-    func completeTotal(
-        for projections: [RecurringSpendProjection],
-        reportingCurrencyCode: String,
-        exchangeRateSnapshot: ExchangeRateSnapshot?,
-        range: Range<Date>
-    ) -> Money? {
-        let result = aggregateSpend.execute(
-            projections: projections,
-            reportingCurrencyCode: reportingCurrencyCode,
-            snapshot: exchangeRateSnapshot,
-            range: range
-        )
-        guard case let .complete(total, _) = result else { return nil }
-        return total
-    }
-
     func stableProjectionOrder(
         _ lhs: RecurringSpendProjection,
         _ rhs: RecurringSpendProjection

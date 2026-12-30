@@ -18,7 +18,7 @@ struct CalendarDay: Identifiable, Hashable {
 /// Builds a Mon-first 7-column grid for the displayed month,
 /// groups canonical schedule events by civil day.
 @MainActor @Observable
-final class CalendarViewModel {
+final class CalendarViewModel: ExchangeRateObserver {
 
     // MARK: - State
 
@@ -93,7 +93,26 @@ final class CalendarViewModel {
     private var scheduleMonetaryCompleteness = RecurringScheduleProjection.MonetaryCompleteness.complete
     private let preferences: UserPreferencesRepository
     private let aggregateRecurringSpend: AggregateRecurringSpendUseCase
-    private let loadExchangeRateSnapshot: @Sendable () async throws -> ExchangeRateSnapshot
+    private let exchangeRateProvider: any ExchangeRateProvider
+    private(set) var appliedFXRevision: UInt64?
+    private var resolvedFXInput: Int?
+
+    var isRecalculating: Bool { inFlightRevision == aggregationRevision && currentCalculationRequiresExchangeRates() }
+    var incompleteMonthSchedule: Bool { scheduleMonetaryCompleteness != .complete }
+    var monthStatus: MetricStatus {
+        MetricStatus(monthlyAggregation, active: isRecalculating,
+                     preview: resolvedFXInput != aggregationRevision,
+                     incomplete: scheduleMonetaryCompleteness != .complete,
+                     snapshot: exchangeRateSnapshot)
+    }
+
+    var isRefreshingFX: Bool { isRecalculating }
+    var fxResult: FXResultState? {
+        let totals = [monthlyAggregation, selectedDayCharges.isEmpty ? nil : selectedDayAggregation]
+        return FXResultState(totals.compactMap { $0 }, revision: appliedFXRevision,
+                             preview: resolvedFXInput != aggregationRevision,
+                             incompleteSchedule: scheduleMonetaryCompleteness != .complete)
+    }
 
     private var monthlyProjections: [RecurringSpendProjection] = []
     private var displayedMonthRange: Range<Date>?
@@ -121,14 +140,13 @@ final class CalendarViewModel {
         self.calendar = presentationCalendar
         self.preferences = preferences
         self.aggregateRecurringSpend = aggregateRecurringSpend
-        self.loadExchangeRateSnapshot = {
-            try await exchangeRateProvider.latestSnapshot()
-        }
+        self.exchangeRateProvider = exchangeRateProvider
         let today = presentationCalendar.startOfDay(for: now())
         self.selectedDate = today
         self.displayedMonth = presentationCalendar.date(
             from: presentationCalendar.dateComponents([.year, .month], from: today)
         ) ?? today
+        exchangeRateProvider.revisions?.observe(self)
     }
 
     // MARK: - Actions
@@ -172,10 +190,19 @@ final class CalendarViewModel {
         if error == nil { isLoaded = true }
     }
 
+    func exchangeRatesChanged(_ revision: ExchangeRateRevision) {
+        guard isLoaded, error == nil, appliedFXRevision != revision.id,
+              currentCalculationRequiresExchangeRates() else { return }
+        exchangeRateSnapshot = revision.snapshot
+        appliedFXRevision = revision.id
+        resolvedFXInput = aggregationRevision
+        rebuildAggregations(snapshot: revision.snapshot)
+    }
+
     /// Loads at most one snapshot for the current calculation. The revision guard
     /// prevents an older month/currency request from overwriting newer Calendar state.
     func refreshCurrencyAggregation(revision: Int) async {
-        guard revision == aggregationRevision,
+        guard !Task.isCancelled, revision == aggregationRevision, error == nil,
               currentCalculationRequiresExchangeRates(),
               inFlightRevision != revision
         else { return }
@@ -188,15 +215,20 @@ final class CalendarViewModel {
         }
 
         do {
-            let snapshot = try await loadExchangeRateSnapshot()
+            let snapshot = try await exchangeRateProvider.latestSnapshot()
             guard !Task.isCancelled, revision == aggregationRevision else { return }
+            resolvedFXInput = revision
+            if let current = exchangeRateProvider.revisions?.current {
+                exchangeRatesChanged(current)
+                return
+            }
             exchangeRateSnapshot = snapshot
             rebuildAggregations(snapshot: snapshot)
         } catch is CancellationError {
             return
         } catch {
-            // Existing events stay visible. The no-snapshot result is already a
-            // truthful partial/unavailable state and never a raw mixed-currency sum.
+            guard !Task.isCancelled, revision == aggregationRevision else { return }
+            resolvedFXInput = revision
         }
     }
 
@@ -204,7 +236,6 @@ final class CalendarViewModel {
 
     private func reloadMonth() {
         aggregationRevision += 1
-        exchangeRateSnapshot = nil
         error = nil
         do {
             let displayedDay = try BillingCivilDay.civilDate(containing: displayedMonth, in: calendar.timeZone)
@@ -241,6 +272,15 @@ final class CalendarViewModel {
             displayedMonthRange = schedule.range
             scheduleMonetaryCompleteness = schedule.monetaryCompleteness
             monthlyProjections = try projections(for: schedule.occurrences)
+            let accepted = currentCalculationRequiresExchangeRates() ? exchangeRateProvider.revisions?.current : nil
+            if let accepted {
+                appliedFXRevision = accepted.id
+                exchangeRateSnapshot = accepted.snapshot
+            } else if exchangeRateProvider.revisions != nil || !currentCalculationRequiresExchangeRates() {
+                appliedFXRevision = nil
+                exchangeRateSnapshot = nil
+            }
+            resolvedFXInput = exchangeRateSnapshot == nil ? nil : aggregationRevision
             rebuildAggregations(snapshot: exchangeRateSnapshot)
 
         } catch {

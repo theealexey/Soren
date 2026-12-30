@@ -41,7 +41,7 @@ struct AnalyticsView: View {
         .scrollIndicators(.hidden)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { scrollWidth = $0 }
         .background(SoftClubColor.canvas)
-        .task(id: container.refreshIdentity) {
+        .task(id: container.refreshIdentity(for: .insights)) {
             await refresh()
         }
         .refreshable {
@@ -228,13 +228,18 @@ struct AnalyticsView: View {
         _ aggregation: RecurringSpendAggregationResult?, size: CGFloat,
         failed: Bool, fittingWidth: CGFloat? = nil
     ) -> some View {
-        if let total = aggregation?.total {
+        let visible = MetricStatus(aggregation, active: viewModel?.isRecalculating == true,
+                                   preview: viewModel?.screenState.isFXPreview == true, failed: failed)
+        if visible.showsAmount, let total = aggregation?.total {
+            let formatted = NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode)
             RecurringCostAmount(
-                value: NormalizedMoneyFormatter.string(amount: total.amount, currencyCode: total.currencyCode),
+                value: formatted,
                 font: .monospacedDigitSystemFont(ofSize: size, weight: .regular),
                 fittingWidth: fittingWidth
             )
             .foregroundStyle(SoftClubColor.textPrimary)
+            .accessibilityLabel(Text(verbatim: visible.isPartial
+                ? String(localized: "Частичная сумма") + ". " + formatted : formatted))
         } else {
             Text(verbatim: failed ? String(localized: "normalization.unavailable") : "—")
                 .font(.body)
@@ -242,39 +247,43 @@ struct AnalyticsView: View {
         }
     }
 
+    private func status(_ value: RecurringSpendAggregationResult?, in state: AnalyticsScreenState) -> MetricStatus {
+        state.status(for: value, active: viewModel?.isRecalculating == true)
+    }
+
     @ViewBuilder
     private func heroDiagnostics(_ state: AnalyticsScreenState) -> some View {
-        let monthly = state.monthlyAggregation
-        let annual = state.annualAggregation
-        let sharedDiagnostics = monthly?.isComplete == annual?.isComplete
-            && (monthly?.total == nil) == (annual?.total == nil)
-            && monthly?.missingCurrencyCodes == annual?.missingCurrencyCodes
-            && monthly?.rateMetadata == annual?.rateMetadata
-        let showsMonthlyStatus = hasAggregationStatus(monthly)
-        let showsAnnualStatus = !sharedDiagnostics && hasAggregationStatus(annual)
-
-        if showsMonthlyStatus || showsAnnualStatus {
+        let monthly = status(state.monthlyAggregation, in: state)
+        let annual = status(state.annualAggregation, in: state)
+        let shared = monthly == annual && state.monthlyAggregation?.rateMetadata == state.annualAggregation?.rateMetadata
+        if !monthly.lines.isEmpty || !annual.lines.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.xs) {
-                if showsMonthlyStatus {
-                    if !sharedDiagnostics {
-                        heroCaption("В месяц")
-                    }
-                    aggregationStatus(monthly)
+                if !monthly.lines.isEmpty {
+                    if !shared { heroCaption("В месяц") }
+                    diagnostics(monthly.lines)
                 }
-                if showsAnnualStatus {
+                if !shared && !annual.lines.isEmpty {
                     heroCaption("В год")
-                    aggregationStatus(annual)
+                    diagnostics(annual.lines)
                 }
             }
             .padding(.top, Spacing.sm)
         }
     }
 
-    private func hasAggregationStatus(_ aggregation: RecurringSpendAggregationResult?) -> Bool {
-        guard let aggregation else { return false }
-        if !aggregation.isComplete { return true }
-        if case .stale = aggregation.rateMetadata?.freshness { return true }
-        return false
+    @ViewBuilder
+    private func diagnostics(_ lines: [String], spacing: CGFloat = Spacing.xxxs) -> some View {
+        if !lines.isEmpty {
+            VStack(alignment: .leading, spacing: spacing) {
+                ForEach(lines, id: \.self) { line in
+                    Text(verbatim: line)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.footnote)
+            .foregroundStyle(SoftClubColor.textSecondary)
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private func normalizedSectionUnavailable(_ title: String) -> some View {
@@ -286,49 +295,6 @@ struct AnalyticsView: View {
         .padding(.horizontal, Spacing.lg)
     }
 
-    @ViewBuilder
-    private func aggregationStatus(_ aggregation: RecurringSpendAggregationResult?) -> some View {
-        if let aggregation {
-            switch aggregation {
-            case .complete(_, let metadata):
-                staleRateLabel(metadata)
-
-            case .partial(_, let missingCodes, let metadata):
-                VStack(alignment: .leading, spacing: Spacing.xxxs) {
-                    Text(String(localized: "Частично"))
-                        .font(.footnote)
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                    Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                        .font(.footnote)
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                    staleRateLabel(metadata)
-                }
-
-            case .unavailable(_, let missingCodes, _, let metadata):
-                VStack(alignment: .leading, spacing: Spacing.xxxs) {
-                    Text(String(localized: "Курсы валют недоступны"))
-                        .font(.footnote)
-                        .foregroundStyle(SoftClubColor.textSecondary)
-                    if !missingCodes.isEmpty {
-                        Text(String(localized: "Нет курсов для \(missingCodes.joined(separator: ", "))"))
-                            .font(.footnote)
-                            .foregroundStyle(SoftClubColor.textSecondary)
-                    }
-                    staleRateLabel(metadata)
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func staleRateLabel(_ metadata: SpendAggregationRateMetadata?) -> some View {
-        if let metadata, case .stale = metadata.freshness {
-            Text(String(localized: "По сохранённому курсу"))
-                .font(.footnote)
-                .foregroundStyle(SoftClubColor.textSecondary)
-        }
-    }
-
     // MARK: - 2. Spending Forecast
 
     @ViewBuilder
@@ -338,28 +304,26 @@ struct AnalyticsView: View {
                 VStack(alignment: .leading, spacing: Spacing.sm) {
                     Text("overview.monthlyPlan.scheduled")
                         .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
-                    if state.forecastMonths.contains(where: {
-                        $0.schedule.monetaryCompleteness == .unavailable
-                    }) {
-                        Text(String(localized: "Прогноз недоступен"))
-                            .font(.footnote)
-                            .foregroundStyle(SoftClubColor.textSecondary)
-                    }
-                    if let incomplete = state.forecastMonths.first(where: { !$0.aggregation.isComplete }) {
-                        aggregationStatus(incomplete.aggregation)
-                    }
+                    diagnostics(state.forecastStatus(active: viewModel?.isRecalculating == true).lines,
+                                spacing: Spacing.xxs)
                 }
             }
             .padding(.horizontal, Spacing.lg)
         } else {
-            AnalyticsForecastCard(projections: state.monthlyProjections, currency: state.defaultCurrency)
+            AnalyticsForecastCard(projections: state.monthlyProjections, currency: state.defaultCurrency,
+                                  diagnostics: state.forecastStatus(active: viewModel?.isRecalculating == true).lines)
         }
     }
 
     // MARK: - 3. Category Breakdown
 
+    private func groupStatus(_ metadata: SpendAggregationRateMetadata?) -> MetricStatus {
+        MetricStatus(metadata: metadata, active: viewModel?.isRecalculating == true)
+    }
+
     private func categorySection(_ state: AnalyticsScreenState) -> some View {
-        AnalyticsCategoryBreakdown(categories: state.categoryBreakdown, currency: state.defaultCurrency)
+        AnalyticsCategoryBreakdown(categories: state.categoryBreakdown, currency: state.defaultCurrency,
+                                   status: groupStatus(state.categoryRate))
     }
 
     // MARK: - 4. Top Subscriptions
@@ -367,6 +331,10 @@ struct AnalyticsView: View {
     private func topItemsSection(_ state: AnalyticsScreenState) -> some View {
         AnalyticsSurface(title: String(localized: "Топ подписки")) {
             VStack(spacing: 0) {
+                let top = groupStatus(state.topRate)
+                if !top.lines.isEmpty {
+                    diagnostics(top.lines).padding(.bottom, Spacing.sm)
+                }
                 ForEach(Array(state.topItems.enumerated()), id: \.element.id) { idx, row in
                     Button {
                         navigateToItem(row.navigationItem)
@@ -434,7 +402,8 @@ struct AnalyticsView: View {
                         Text(String(localized: "normalization.unavailable"))
                             .font(Typography.caption)
                             .foregroundStyle(ColorTokens.textSecondary)
-                    } else if let unusedMonthlyCost = state.unusedMonthlyCost, unusedMonthlyCost > 0 {
+                    } else if status(state.unusedAggregation, in: state).showsAmount,
+                              let unusedMonthlyCost = state.unusedAggregation?.total?.amount, unusedMonthlyCost > 0 {
                         Text(
                             String(
                                 localized:
@@ -447,6 +416,9 @@ struct AnalyticsView: View {
                         .padding(.vertical, Spacing.xxxs)
                         .background(ColorTokens.warningForeground.opacity(0.1), in: Capsule())
                     }
+                }
+                if state.normalizationError == nil, let unused = state.unusedAggregation {
+                    diagnostics(status(unused, in: state).lines)
                 }
                 VStack(spacing: 0) {
                     ForEach(Array(state.unusedItems.enumerated()), id: \.element.id) { idx, item in
@@ -486,10 +458,16 @@ struct AnalyticsCategoryBreakdown: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let categories: [CategorySpend]
     let currency: String
+    var status = MetricStatus(nil)
 
     var body: some View {
         AnalyticsSurface(title: String(localized: "По категориям")) {
             VStack(spacing: Spacing.sm) {
+                ForEach(status.lines, id: \.self) { line in
+                    Text(verbatim: line).font(.footnote).foregroundStyle(SoftClubColor.textSecondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 ForEach(categories) { spend in
                     categoryRow(spend)
                         .accessibilityElement(children: .combine)
@@ -559,14 +537,27 @@ struct AnalyticsForecastCard: View {
     let projections: [MonthlyProjection]
     let currency: String
 
+    var diagnostics: [String] = []
+
     var body: some View {
         AnalyticsSurface(title: String(localized: "Прогноз на 6 месяцев")) {
+            if !diagnostics.isEmpty {
+                VStack(alignment: .leading, spacing: Spacing.xxs) {
+                    Text("overview.monthlyPlan.scheduled").font(.caption)
+                    ForEach(diagnostics, id: \.self) { line in
+                        Text(verbatim: line).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .foregroundStyle(SoftClubColor.textSecondary)
+            }
             if dynamicTypeSize.isAccessibilitySize {
-                Text("overview.monthlyPlan.scheduled")
-                    .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
+                if diagnostics.isEmpty {
+                    Text("overview.monthlyPlan.scheduled")
+                        .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
+                }
                 AnalyticsForecastMonths(projections: projections, currency: currency)
             } else {
-                AnalyticsForecastChart(projections: projections, currency: currency)
+                AnalyticsForecastChart(projections: projections, currency: currency, showsCaption: diagnostics.isEmpty)
             }
         }
         .padding(.horizontal, Spacing.lg)
@@ -605,6 +596,7 @@ private struct AnalyticsForecastMonths: View {
 private struct AnalyticsForecastChart: View {
     let projections: [MonthlyProjection]
     let currency: String
+    var showsCaption = true
     @State private var mode: AnalyticsPresentation.ForecastLabelMode = .list
     @State private var showsMonths = false
 
@@ -629,13 +621,13 @@ private struct AnalyticsForecastChart: View {
         }
 
         VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(spacing: Spacing.xs) {
-                Text("overview.monthlyPlan.scheduled")
-                if mode == .compact {
-                    Text(verbatim: currency)
+            if showsCaption || mode == .compact {
+                HStack(spacing: Spacing.xs) {
+                    if showsCaption { Text("overview.monthlyPlan.scheduled") }
+                    if mode == .compact { Text(verbatim: currency) }
                 }
+                .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
             }
-            .font(.caption).foregroundStyle(SoftClubColor.textSecondary)
 
             Group {
                 if mode == .list {

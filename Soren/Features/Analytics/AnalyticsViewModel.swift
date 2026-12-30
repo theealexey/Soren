@@ -48,6 +48,7 @@ struct CategorySpend: Identifiable, Equatable {
     let proportion: Double
 
     var id: String { category.rawValue }
+    var conversionRate: SpendAggregationRateMetadata? = nil
 }
 
 /// Complete monthly spend for one provider, normalized to reporting currency.
@@ -81,6 +82,7 @@ struct TopSpendRowModel: Identifiable {
     let providerTemplate: ProviderTemplate?
     let category: ItemCategory
     let navigationItem: RecurringItem
+    var conversionRate: SpendAggregationRateMetadata? = nil
 }
 
 // MARK: - Analytics View Model
@@ -88,7 +90,7 @@ struct TopSpendRowModel: Identifiable {
 /// Preserves the current-obligation normalized summary and an independent complete schedule
 /// population, sharing one exchange-rate snapshot per calculation revision.
 @MainActor @Observable
-final class AnalyticsViewModel {
+final class AnalyticsViewModel: ExchangeRateObserver {
 
     struct SourceIdentity: Equatable {
         let itemsVersion: Int
@@ -116,6 +118,9 @@ final class AnalyticsViewModel {
     private var items: [RecurringItem] = []
     private var forecast: [AnalyticsForecastMonth] = []
     private var calculationToday: CivilDate?
+    var appliedFXRevision: UInt64? { screenState.appliedFXRevision }
+    private(set) var isRecalculating = false
+    var isRefreshingFX: Bool { isRecalculating && screenState.fxResult != nil }
     private var reportingCurrencyCode = UserPreferences.default.defaultCurrencyCode
     @ObservationIgnored private var refreshSourceIdentity: SourceIdentity?
     @ObservationIgnored private var aggregationTask: Task<Void, Never>?
@@ -153,6 +158,7 @@ final class AnalyticsViewModel {
         self.exchangeRateProvider = exchangeRateProvider
         self.now = now
         self.timeZone = timeZone
+        exchangeRateProvider.revisions?.observe(self)
     }
 
     // MARK: - Load
@@ -169,14 +175,25 @@ final class AnalyticsViewModel {
         error = nil
 
         do {
+            let previousCurrency = reportingCurrencyCode
             reportingCurrencyCode = preferences.load().defaultCurrencyCode
             let localToday = try BillingCivilDay.civilDate(containing: now(), in: timeZone())
             let currentObligations = try getCurrentObligations.execute(today: localToday)
             let forecast = try getForecast.execute(today: localToday)
+            let retainQuote = previousCurrency == reportingCurrencyCode && calculationToday == localToday
+                && currentObligations == items && forecast == self.forecast
+                && !screenState.isFXPreview && screenState.fxResult?.metadata != nil
             items = currentObligations
             self.forecast = forecast
             calculationToday = localToday
-            rebuildScreenState(snapshot: nil, today: localToday)
+            let accepted = exchangeRateProvider.revisions?.current
+            if accepted == nil, retainQuote, currentCalculationRequiresExchangeRates() {
+                isLoaded = true
+                return
+            }
+            rebuildScreenState(snapshot: accepted?.snapshot, today: localToday)
+            screenState.appliedFXRevision = currentCalculationRequiresExchangeRates() ? accepted?.id : nil
+            screenState.isFXPreview = accepted == nil && currentCalculationRequiresExchangeRates()
             isLoaded = true
         } catch {
             self.error = error
@@ -200,6 +217,13 @@ final class AnalyticsViewModel {
         await refreshCurrencyAggregation(revision: aggregationRevision)
     }
 
+    func exchangeRatesChanged(_ revision: ExchangeRateRevision) {
+        guard isLoaded, error == nil, let calculationToday, appliedFXRevision != revision.id,
+              currentCalculationRequiresExchangeRates() else { return }
+        rebuildScreenState(snapshot: revision.snapshot, today: calculationToday)
+        screenState.appliedFXRevision = revision.id
+    }
+
     /// One rate operation per revision, with all callers waiting for its terminal result.
     func refreshCurrencyAggregation(revision: Int) async {
         guard revision == aggregationRevision,
@@ -213,6 +237,7 @@ final class AnalyticsViewModel {
         let waiterID = UUID()
         activeWaiters.withLock { _ = $0.insert(waiterID) }
         if aggregationTask == nil {
+            isRecalculating = true
             aggregationTask = Task { [weak self, exchangeRateProvider] in
                 defer { self?.finishCurrencyAggregation(revision: revision) }
                 guard !Task.isCancelled, activeWaiters.withLock({ !$0.isEmpty }) else { return }
@@ -221,9 +246,17 @@ final class AnalyticsViewModel {
                     guard let self, !Task.isCancelled, revision == self.aggregationRevision,
                           activeWaiters.withLock({ !$0.isEmpty }),
                           let calculationToday = self.calculationToday else { return }
-                    self.rebuildScreenState(snapshot: snapshot, today: calculationToday)
+                    if let current = exchangeRateProvider.revisions?.current {
+                        self.exchangeRatesChanged(current)
+                    } else {
+                        self.rebuildScreenState(snapshot: snapshot, today: calculationToday)
+                    }
+                } catch is CancellationError {
+                    return
                 } catch {
-                    // The no-snapshot state already represents missing rates truthfully.
+                    guard let self, !Task.isCancelled, revision == self.aggregationRevision,
+                          activeWaiters.withLock({ !$0.isEmpty }) else { return }
+                    self.screenState.isFXPreview = false
                 }
             }
         }
@@ -252,6 +285,7 @@ final class AnalyticsViewModel {
 
     private func finishCurrencyAggregation(revision: Int) {
         guard revision == aggregationRevision else { return }
+        isRecalculating = false
         aggregationFinished = true
         aggregationTask = nil
         activeAggregationWaiters.withLock { $0.removeAll() }
@@ -265,6 +299,7 @@ final class AnalyticsViewModel {
     // MARK: - State Construction
 
     private func rebuildScreenState(snapshot: ExchangeRateSnapshot?, today: CivilDate) {
+        defer { screenState.calculationQuote = snapshot }
         let annualItems = buildAnnualItems(today: today)
         let forecastMonths = forecast.map { month in
             AnalyticsForecastMonthResult(schedule: month, aggregation: aggregateRecurringSpend.execute(
@@ -312,6 +347,7 @@ final class AnalyticsViewModel {
                 return
             }
 
+            let unused = try aggregateMonthly(unusedItems, snapshot: snapshot)
             let categoryBreakdown = try buildCategoryBreakdown(items, grandTotal: monthlyTotal ?? .zero, snapshot: snapshot)
             let providerBreakdown = try buildProviderBreakdown(items, snapshot: snapshot)
 
@@ -327,9 +363,12 @@ final class AnalyticsViewModel {
                 annualItems: annualItems,
                 unusedItems: unusedItems,
                 defaultCurrency: reportingCurrencyCode,
-                unusedMonthlyCost: try aggregateMonthly(unusedItems, snapshot: snapshot).total?.amount,
-                annualAggregation: annualAggregation
+                unusedMonthlyCost: unused.total?.amount,
+                annualAggregation: annualAggregation,
+                unusedAggregation: unused,
+                categoryRate: categoryBreakdown.compactMap(\.conversionRate).first
             )
+            screenState.topRate = screenState.topItems.compactMap(\.conversionRate).first
         } catch {
             normalizedProjections = []
             screenState = AnalyticsScreenState(
@@ -433,7 +472,8 @@ final class AnalyticsViewModel {
                 category: category,
                 monthlyTotal: total.amount,
                 itemCount: categoryItems.count,
-                proportion: NSDecimalNumber(decimal: total.amount / grandTotal).doubleValue
+                proportion: NSDecimalNumber(decimal: total.amount / grandTotal).doubleValue,
+                conversionRate: result.rateMetadata
             )
         }
         .sorted { $0.monthlyTotal > $1.monthlyTotal }
@@ -488,7 +528,8 @@ final class AnalyticsViewModel {
                 currency: total.currencyCode,
                 providerTemplate: item.providerTemplate,
                 category: item.category,
-                navigationItem: item
+                navigationItem: item,
+                conversionRate: result.rateMetadata
             )
         }
         .sorted { $0.monthlyAmount > $1.monthlyAmount }

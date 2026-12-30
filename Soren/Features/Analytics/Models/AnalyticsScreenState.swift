@@ -108,6 +108,46 @@ struct AnalyticsScreenState {
     var annualAggregation: RecurringSpendAggregationResult? = nil
     /// Separate from missing FX; no normalized subtotal is valid after this failure.
     var normalizationError: Error? = nil
+    var appliedFXRevision: UInt64? = nil
+    var isFXPreview = false
+    var calculationQuote: ExchangeRateSnapshot?
+    var unusedAggregation: RecurringSpendAggregationResult?
+    var categoryRate: SpendAggregationRateMetadata?
+    var topRate: SpendAggregationRateMetadata?
+
+    func status(for result: RecurringSpendAggregationResult?, active: Bool) -> MetricStatus {
+        MetricStatus(result, active: active, preview: isFXPreview, failed: normalizationError != nil,
+                     snapshot: calculationQuote)
+    }
+
+    func forecastStatus(active: Bool) -> MetricStatus {
+        MetricStatus.forecast(forecastMonths.map(\.aggregation), incomplete: hasIncompleteSchedule,
+                              active: active, preview: isFXPreview, snapshot: calculationQuote)
+    }
+
+    var forecastMissingCurrencyCodes: [String] {
+        forecastFXResult?.missingCurrencyCodes ?? []
+    }
+
+    // Empty schedule months are valid chart zeros but do not make a missing quotation partial.
+    private var forecastAmounts: [RecurringSpendAggregationResult] {
+        forecastMonths.filter { !$0.schedule.charges.isEmpty }.map(\.aggregation)
+    }
+
+    private var hasIncompleteSchedule: Bool {
+        forecastMonths.contains { $0.schedule.monetaryCompleteness != .complete }
+    }
+
+    var forecastFXResult: FXResultState? {
+        FXResultState(forecastAmounts, revision: appliedFXRevision, preview: isFXPreview,
+                      incompleteSchedule: hasIncompleteSchedule)
+    }
+
+    var fxResult: FXResultState? {
+        let totals = includedItemCount == 0 ? [] : [monthlyAggregation, annualAggregation].compactMap { $0 }
+        return FXResultState(totals + forecastAmounts, revision: appliedFXRevision, preview: isFXPreview,
+                             incompleteSchedule: normalizationError != nil || hasIncompleteSchedule)
+    }
 
     var includedItemCount: Int { summary.activeItemCount }
 

@@ -14,12 +14,12 @@ struct RecurringSpendProjection: Equatable, Sendable {
 
 /// Exchange-rate metadata retained when a successful foreign conversion contributes to an aggregation.
 struct SpendAggregationRateMetadata: Equatable, Sendable {
-    let providerDate: Date
+    let providerDate: Date?
     let fetchedAt: Date
     let freshness: ExchangeRateFreshness
 
     init(snapshot: ExchangeRateSnapshot) {
-        self.providerDate = snapshot.providerDate
+        self.providerDate = snapshot.verifiedProviderDate
         self.fetchedAt = snapshot.fetchedAt
         self.freshness = snapshot.freshness
     }
@@ -216,5 +216,34 @@ struct AggregateRecurringSpendUseCase: Sendable {
 
     private func displayCode(_ code: String) -> String {
         code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+    }
+}
+
+/// A description of published amounts. Activity belongs to the calculation owner.
+struct FXResultState: Equatable, Sendable {
+    enum Completeness: Equatable, Sendable { case complete, partial, unavailable }
+
+    let completeness: Completeness
+    let metadata: SpendAggregationRateMetadata?
+    let missingCurrencyCodes: [String]
+    let appliedRevision: UInt64?
+    let isPreview: Bool
+
+    init?(
+        _ results: [RecurringSpendAggregationResult], revision: UInt64?,
+        preview: Bool = false, incompleteSchedule: Bool = false
+    ) {
+        let missing = Set(results.flatMap(\.missingCurrencyCodes))
+        let used = results.compactMap(\.rateMetadata).first
+        guard used != nil || !missing.isEmpty else { return nil }
+        metadata = used
+        missingCurrencyCodes = missing.sorted()
+        appliedRevision = revision
+        isPreview = preview
+        if !incompleteSchedule && results.allSatisfy(\.isComplete) {
+            completeness = .complete
+        } else {
+            completeness = results.contains { $0.total != nil } ? .partial : .unavailable
+        }
     }
 }

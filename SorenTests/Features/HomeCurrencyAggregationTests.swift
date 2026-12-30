@@ -1,5 +1,7 @@
 import Foundation
+import Observation
 import Testing
+import os
 @testable import Soren
 
 private typealias CurrencyPlanStub = @Sendable (
@@ -406,6 +408,525 @@ struct HomeCurrencyAggregationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         await vm.load()
         #expect(vm.overviewInsight?.kind == .denseWeek)
+    }
+
+    // MARK: Home revalidation with production calculations
+
+    private func liveHome<Provider: ExchangeRateProvider>(
+        items: [RecurringItem], provider: Provider
+    ) throws -> (HomeViewModel, UserDefaults, String) {
+        // The real insight projection requires canonical billing dates. The older
+        // presentation stubs use local noon to exercise calendar formatting.
+        let zone = calendar().timeZone
+        func canonical(_ date: Date) throws -> Date {
+            try BillingCivilDay.canonicalDate(for: BillingCivilDay.civilDate(containing: date, in: zone))
+        }
+        let scheduled = try items.map { item in
+            var copy = item
+            copy.startDate = try canonical(item.startDate)
+            copy.nextChargeDate = try canonical(item.nextChargeDate)
+            return copy
+        }
+        let repository = Repository(items: scheduled)
+        let month = CurrentMonthSubscriptionPlanUseCase(repository: repository)
+        let insight = OverviewInsightUseCase(repository: repository)
+        let (preferences, defaults, suite) = try preferences()
+        let fixedToday = try today()
+        let vm = HomeViewModel(
+            getUpcomingCharges: GetUpcomingCharges(repository: repository),
+            preferences: preferences,
+            exchangeRateProvider: provider,
+            calculateCurrentMonth: { date, calendar, code, rates in
+                try await month.executeSnapshot(
+                    today: date, calendar: calendar, reportingCurrencyCode: code, exchangeRateSnapshot: rates
+                )
+            },
+            calculateInsightResult: { date, calendar, code, rates in
+                try await insight.executeResult(
+                    today: date, calendar: calendar, reportingCurrencyCode: code, exchangeRateSnapshot: rates
+                )
+            },
+            now: { fixedToday },
+            calendar: calendar()
+        )
+        return (vm, defaults, suite)
+    }
+
+    private actor MemoryCache: ExchangeRateCache {
+        private var rates: ExchangeRates?
+        func load() -> ExchangeRates? { rates }
+        func save(_ rates: ExchangeRates) { self.rates = rates }
+    }
+
+    // The other tabs revalue synchronously. Home awaits two domain calculations.
+    // Wait for the observable publication, never a scheduling delay or another reload.
+    private func waitForHome(_ home: HomeViewModel, id: UInt64) async {
+        if home.screenState.appliedFXRevision == id { return }
+        await withCheckedContinuation { continuation in
+            _ = withObservationTracking {
+                home.screenState.appliedFXRevision
+            } onChange: {
+                continuation.resume()
+            }
+        }
+    }
+
+    private struct ControlledPublications: ExchangeRateProvider {
+        let revisions: ExchangeRateRevisions? = ExchangeRateRevisions()
+        let initial: ExchangeRateSnapshot
+
+        func latestSnapshot() async throws -> ExchangeRateSnapshot {
+            await revisions?.accept(initial, delivery: 1)
+            return initial
+        }
+    }
+
+    @Test("Cancelling a reload during local projection retains the committed FX owner", .timeLimit(.minutes(1)))
+    func cancelledBeforeFXPreparation() async throws {
+        let provider = ControlledPublications(initial: snapshot())
+        let gate = DeferredPlans()
+        let first = try plan(amount: 90)
+        let later = try plan(amount: 95)
+        let replacement = try plan(amount: 777, currency: "EUR")
+        let (home, defaults, suite, _) = try viewModel(provider: provider, plan: { _, _, currency, rates in
+            if currency == "EUR", rates == nil { return await gate.calculate() }
+            guard let rates else { return nil }
+            if currency == "EUR" { return replacement }
+            return rates.rates["RUB"] == 90 ? first : later
+        })
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await home.load()
+        let committed = home.screenState
+        #expect(committed.appliedFXRevision == 1)
+        let prefs = UserPreferencesRepository(defaults: defaults)
+        var settings = prefs.load()
+        settings.defaultCurrencyCode = "EUR"
+        prefs.save(settings)
+        let reload = Task { await home.load(forceReload: true) }
+        await gate.waitForCalculations(1)
+        reload.cancel()
+        #expect(await gate.complete(0, with: replacement))
+        await reload.value
+        #expect(home.screenState == committed)
+
+        provider.revisions?.accept(snapshot(rubRate: 95), delivery: 2)
+        await waitForHome(home, id: 2)
+        #expect(home.screenState.appliedFXRevision == 2)
+        #expect(digits(home.monthlyPlan.primary) == "95")
+    }
+
+    @Test("Cancelled prepared inputs cannot replace the owner of deferred or future quotes", .timeLimit(.minutes(1)))
+    func cancelledAfterFXPreparation() async throws {
+        let provider = ControlledPublications(initial: snapshot())
+        let gate = DeferredPlans()
+        let first = try plan(amount: 90)
+        let second = try plan(amount: 95)
+        let third = try plan(amount: 98)
+        let replacement = try plan(amount: 777, currency: "EUR")
+        let (home, defaults, suite, _) = try viewModel(provider: provider, plan: { _, _, currency, rates in
+            guard let rates else { return nil }
+            if currency == "EUR" {
+                if rates.rates["RUB"] == 90 { return await gate.calculate() }
+                return replacement
+            }
+            switch rates.rates["RUB"] {
+            case 90: return first
+            case 95: return second
+            default: return third
+            }
+        })
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await home.load()
+        let committed = home.screenState
+        #expect(committed.appliedFXRevision == 1)
+        let prefs = UserPreferencesRepository(defaults: defaults)
+        var settings = prefs.load()
+        settings.defaultCurrencyCode = "EUR"
+        prefs.save(settings)
+        let reload = Task { await home.load(forceReload: true) }
+        await gate.waitForCalculations(1)
+        #expect(home.screenState == committed)
+        provider.revisions?.accept(snapshot(rubRate: 95), delivery: 2)
+        reload.cancel()
+        #expect(await gate.complete(0, with: replacement))
+        await reload.value
+        await waitForHome(home, id: 2)
+        #expect(home.screenState.appliedFXRevision == 2)
+        #expect(digits(home.monthlyPlan.primary) == "95")
+
+        provider.revisions?.accept(snapshot(rubRate: 98), delivery: 3)
+        await waitForHome(home, id: 3)
+        #expect(home.screenState.appliedFXRevision == 3)
+        #expect(digits(home.monthlyPlan.primary) == "98")
+    }
+
+    @Test("Cancellation on a cold load leaves no input for shared quotations", .timeLimit(.minutes(1)))
+    func cancelledColdFXProjection() async throws {
+        let provider = ControlledPublications(initial: snapshot())
+        provider.revisions?.accept(snapshot(), delivery: 1)
+        let gate = DeferredPlans()
+        let obsolete = try plan(amount: 90)
+        let next = try plan(amount: 95)
+        let (home, defaults, suite, _) = try viewModel(provider: provider, plan: { _, _, _, rates in
+            guard let rates else { return nil }
+            if rates.rates["RUB"] == 90 { return await gate.calculate() }
+            return next
+        })
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let initial = home.screenState
+        let load = Task { await home.load() }
+        await gate.waitForCalculations(1)
+        load.cancel()
+        #expect(await gate.complete(0, with: obsolete))
+        await load.value
+        provider.revisions?.accept(snapshot(rubRate: 95), delivery: 2)
+        #expect(home.screenState == initial)
+        #expect(!home.isRecalculating)
+        #expect(home.screenState.fxResult == nil)
+        await home.load()
+        #expect(home.screenState.appliedFXRevision == 2)
+        #expect(digits(home.monthlyPlan.primary) == "95")
+    }
+
+    @Test("A delayed FX projection cannot overwrite a newer accepted quotation", .timeLimit(.minutes(1)))
+    func obsoleteFXProjection() async throws {
+        let provider = ControlledPublications(initial: snapshot())
+        let delayed = DeferredPlans()
+        let current = try plan(amount: 95)
+        let obsolete = try plan(amount: 90)
+        let (home, defaults, suite, _) = try viewModel(provider: provider, plan: { _, _, _, rates in
+            guard let rates else { return nil }
+            if rates.rates["RUB"] == 90 { return await delayed.calculate() }
+            return current
+        })
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let load = Task { await home.load() }
+        await delayed.waitForCalculations(1)
+        let preview = home.screenState
+        #expect(preview.isLoaded)
+        #expect(preview.isFXPreview)
+        #expect(home.planStatus.isPending)
+        #expect(!home.planStatus.showsAmount)
+        #expect(!preview.hasError)
+        #expect(preview.appliedFXRevision == nil)
+        #expect(home.isRefreshingFX)
+        #expect(home.isRecalculating)
+        let newer = snapshot(rubRate: 95)
+        provider.revisions?.accept(newer, delivery: 2)
+        #expect(home.screenState == preview)
+        provider.revisions?.accept(snapshot(), delivery: 1)
+        #expect(home.isRefreshingFX)
+        #expect(home.isRecalculating)
+        #expect(home.screenState == preview)
+        #expect(await delayed.complete(0, with: obsolete))
+        await load.value
+        await waitForHome(home, id: 2)
+        #expect(home.screenState.appliedFXRevision == 2)
+        #expect(digits(home.monthlyPlan.primary) == "95")
+        #expect(!home.screenState.isFXPreview)
+        #expect(!home.isRefreshingFX)
+        #expect(!home.isRecalculating)
+        #expect(!home.screenState.hasError)
+    }
+
+    @Test("One accepted revision revalues four retained tabs without a refresh loop", .timeLimit(.minutes(1)))
+    func sharedFXRevision() async throws {
+        let start = try today()
+        let clock = OSAllocatedUnfairLock(initialState: start)
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let provider = OpenExchangeRateProvider(cache: MemoryCache(), now: { clock.withLock { $0 } }) { _ in
+            let call = requests.withLock { count in
+                count += 1
+                return count
+            }
+            guard call <= 2 else { throw RateError.unavailable }
+            let date = call == 1 ? "Tue, 14 Jul 2026 00:00:00 +0000" : "Wed, 15 Jul 2026 00:00:00 +0000"
+            let json = """
+            {"result":"success","base_code":"USD","time_last_update_utc":"\(date)","rates":{"RUB":\(call == 1 ? 90 : 95)}}
+            """
+            return ExchangeRateHTTPResponse(data: Data(json.utf8), statusCode: 200)
+        }
+
+        let charge = try BillingCivilDay.canonicalDate(for: CivilDate(year: 2026, month: 8, day: 15))
+        let began = try BillingCivilDay.canonicalDate(for: CivilDate(year: 2025, month: 8, day: 15))
+        var local = try item(title: "Monthly", amount: 600, day: 15)
+        local.startDate = began
+        local.nextChargeDate = charge
+        var annual = try item(title: "Annual", amount: 120, currencyCode: "USD", day: 15)
+        annual.startDate = began
+        annual.nextChargeDate = charge
+        annual.billingCycle = .annual
+        let items = [local, annual]
+        let (home, defaults, suite) = try liveHome(items: items, provider: provider)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = UserPreferencesRepository(defaults: defaults)
+        let repository = Repository(items: items)
+        let library = LibraryViewModel(
+            getLibraryItems: GetLibraryItems(repository: repository),
+            deleteRecurringItem: DeleteRecurringItem(repository: repository),
+            preferences: preferences, exchangeRateProvider: provider, now: { start }, timeZone: { .gmt }
+        )
+        func makeCalendar() -> CalendarViewModel {
+            CalendarViewModel(repository: repository, preferences: preferences,
+                              exchangeRateProvider: provider, now: { start }, timeZone: { .gmt })
+        }
+        let schedule = makeCalendar()
+        let analytics = AnalyticsViewModel(
+            getCurrentObligations: GetAnalyticsCurrentObligations(repository: repository),
+            getForecast: GetAnalyticsForecast(repository: repository),
+            preferences: preferences, exchangeRateProvider: provider, now: { start }, timeZone: { .gmt }
+        )
+
+        let channel = try #require((provider as any ExchangeRateProvider).revisions)
+        func verify(_ id: UInt64, scheduled: Decimal, normalized: Decimal) {
+            let accepted = channel.current.map { SpendAggregationRateMetadata(snapshot: $0.snapshot) }
+            for state in [home.screenState.fxResult, schedule.fxResult, library.fxResult, analytics.screenState.fxResult] {
+                #expect(state?.appliedRevision == id)
+                #expect(state?.completeness == .complete)
+                #expect(state?.isPreview == false)
+                #expect(state?.metadata == accepted)
+            }
+            #expect(home.screenState.appliedFXRevision == id)
+            #expect(schedule.appliedFXRevision == id)
+            #expect(library.appliedFXRevision == id)
+            #expect(analytics.appliedFXRevision == id)
+            #expect(home.screenState.monthlyAggregation?.planned.total?.amount == scheduled)
+            #expect(schedule.monthlyAggregation?.total?.amount == scheduled)
+            #expect(schedule.selectedDayAggregation?.total?.amount == scheduled)
+            #expect(library.filteredMonthlyAggregation?.total?.amount == normalized)
+            #expect(analytics.screenState.monthlyAggregation?.total?.amount == normalized)
+            #expect(analytics.screenState.annualAggregation?.total?.amount == normalized * 12)
+        }
+
+        library.load()
+        schedule.load()
+        schedule.selectDate(charge)
+        analytics.load()
+        async let libraryLoad: Void = library.refreshCurrencyAggregation(revision: library.aggregationRevision)
+        async let calendarLoad: Void = schedule.refreshCurrencyAggregation(revision: schedule.aggregationRevision)
+        async let analyticsLoad: Void = analytics.refreshCurrencyAggregation(revision: analytics.aggregationRevision)
+        await home.load()
+        _ = await (libraryLoad, calendarLoad, analyticsLoad)
+        let first = try #require(channel.current)
+        verify(first.id, scheduled: 11_400, normalized: 1_500)
+        #expect(requests.withLock { $0 } == 1)
+
+        clock.withLock { $0.addTimeInterval(21_600) }
+        await analytics.refresh(sourceIdentity: .init(itemsVersion: 1, temporalRevision: 0))
+        let second = try #require(channel.current)
+        #expect(second.id > first.id)
+        await waitForHome(home, id: second.id)
+        verify(second.id, scheduled: 12_000, normalized: 1_550)
+        let late = makeCalendar()
+        late.load()
+        #expect(late.appliedFXRevision == second.id)
+        #expect(late.monthlyAggregation?.total?.amount == 12_000)
+        await late.refreshCurrencyAggregation(revision: late.aggregationRevision)
+        #expect(requests.withLock { $0 } == 2)
+
+        library.activeFilter = .paused
+        #expect(library.filteredItems.isEmpty)
+        library.activeFilter = .all
+        schedule.selectDate(start)
+        #expect(schedule.selectedDayCharges.isEmpty)
+        schedule.selectDate(charge)
+        clock.withLock { $0.addTimeInterval(21_600) }
+        await schedule.refreshCurrencyAggregation(revision: schedule.aggregationRevision)
+        let stale = try #require(channel.current)
+        #expect(stale.id > second.id)
+        #expect(stale.snapshot.exchangeRates == second.snapshot.exchangeRates)
+        #expect(stale.snapshot.freshness == .stale(age: 21_600))
+        await waitForHome(home, id: stale.id)
+        verify(stale.id, scheduled: 12_000, normalized: 1_550)
+        #expect(requests.withLock { $0 } == 3)
+        let provenance = SpendAggregationRateMetadata(snapshot: stale.snapshot)
+        #expect(home.screenState.monthlyAggregation?.planned.rateMetadata == provenance)
+        #expect(schedule.monthlyAggregation?.rateMetadata == provenance)
+        #expect(library.filteredMonthlyAggregation?.rateMetadata == provenance)
+        #expect(analytics.screenState.monthlyAggregation?.rateMetadata == provenance)
+
+        var settings = preferences.load()
+        settings.defaultCurrencyCode = "USD"
+        preferences.save(settings)
+        schedule.load(forceReload: true)
+        #expect(schedule.reportingCurrencyCode == "USD")
+        #expect(schedule.monthlyAggregation?.total?.amount == 120 + 600 / Decimal(95))
+        #expect(schedule.selectedDate == charge)
+
+        // USD-only input after a source change must not validate the expired quote.
+        repository.items = [annual]
+        library.load()
+        await library.refreshCurrencyAggregation(revision: library.aggregationRevision)
+        #expect(library.filteredMonthlyAggregation?.total?.amount == 10)
+        #expect(library.filteredMonthlyAggregation?.rateMetadata == nil)
+        #expect(requests.withLock { $0 } == 3)
+    }
+
+    @Test("Home revalidates a complete plan through the provider at six hours and retains stale fallback")
+    func revalidateCompletePlan() async throws {
+        let start = try today()
+        let clock = OSAllocatedUnfairLock(initialState: start)
+        let requests = OSAllocatedUnfairLock(initialState: 0)
+        let provider = OpenExchangeRateProvider(cache: MemoryCache(), now: { clock.withLock { $0 } }) { _ in
+            let call = requests.withLock { count in
+                count += 1
+                return count
+            }
+            guard call <= 2 else { throw RateError.unavailable }
+            let date = call == 1 ? "Tue, 14 Jul 2026 00:00:00 +0000" : "Wed, 15 Jul 2026 00:00:00 +0000"
+            let json = """
+            {"result":"success","base_code":"USD","time_last_update_utc":"\(date)","rates":{"RUB":\(call == 1 ? 90 : 95)}}
+            """
+            return ExchangeRateHTTPResponse(data: Data(json.utf8), statusCode: 200)
+        }
+        let usd = try item(title: "USD", amount: 1, currencyCode: "USD", day: 15)
+        let (vm, defaults, suite) = try liveHome(items: [usd], provider: provider)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        await vm.load()
+        let initial = try #require(vm.screenState.monthlyAggregation)
+        #expect(initial.planned.total?.amount == 90)
+        #expect(initial.planned.rateMetadata?.fetchedAt == start)
+        #expect(initial.planned.rateMetadata?.freshness == .fresh)
+        #expect(requests.withLock { $0 } == 1)
+
+        clock.withLock { $0.addTimeInterval(21_599) }
+        await vm.load(forceReload: true)
+        #expect(vm.screenState.monthlyAggregation == initial)
+        #expect(requests.withLock { $0 } == 1)
+
+        clock.withLock { $0.addTimeInterval(1) }
+        await vm.load(forceReload: true)
+        let updated = try #require(vm.screenState.monthlyAggregation)
+        #expect(requests.withLock { $0 } == 2)
+        #expect(updated.planned.total?.amount == 95)
+        #expect(updated.remaining.total?.amount == 95)
+        #expect(updated.planned.rateMetadata?.fetchedAt == start.addingTimeInterval(21_600))
+        #expect(updated.planned.rateMetadata?.providerDate != initial.planned.rateMetadata?.providerDate)
+        #expect(digits(vm.monthlyPlan.primary) == "95")
+        #expect(digits(vm.overviewInsight?.primary ?? "") == "1140")
+
+        clock.withLock { $0.addTimeInterval(21_600) }
+        await vm.load(forceReload: true)
+        let fallback = try #require(vm.screenState.monthlyAggregation)
+        #expect(requests.withLock { $0 } == 3)
+        #expect(fallback.planned.isComplete)
+        #expect(fallback.planned.total?.amount == 95)
+        #expect(fallback.planned.rateMetadata?.freshness == .stale(age: 21_600))
+        #expect(fallback.remaining.rateMetadata == fallback.planned.rateMetadata)
+        #expect(vm.planStatus.showsAmount && !vm.planStatus.isPartial)
+        #expect(digits(vm.monthlyPlan.primary) == "95")
+        #expect(vm.planStatus.lines == MetricStatus(fallback.planned).lines)
+        #expect(vm.planStatus.lines.count == 1)
+        #expect(vm.screenState.insightRateMetadata == fallback.planned.rateMetadata)
+    }
+
+    @Test("Only eligible calculations can request rates on reload")
+    func domesticReload() async throws {
+        let local = try item(title: "RUB", day: 15)
+        let paused = try item(title: "USD", currencyCode: "USD", day: 20, status: .paused)
+        let rates = RecordingRates(.failure(.unavailable))
+        let (vm, defaults, suite) = try liveHome(items: [local, paused], provider: rates)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await vm.load()
+        await vm.load(forceReload: true)
+        #expect(await rates.requests() == 0)
+        #expect(vm.screenState.monthlyAggregation?.planned.total?.amount == 100)
+        #expect(vm.screenState.monthlyAggregation?.planned.rateMetadata == nil)
+        #expect(vm.screenState.insightRateMetadata == nil)
+        #expect(vm.screenState.fxResult == nil)
+        #expect(!vm.isRefreshingFX)
+        #expect(digits(vm.overviewInsight?.primary ?? "") == "1200")
+    }
+
+    @Test("Annual scale alone needs FX beyond both projection windows")
+    func annualOnlyConversion() async throws {
+        var annual = try item(title: "USD", amount: 10, currencyCode: "USD", day: 20, month: 11)
+        annual.billingCycle = .annual
+        let rates = RecordingRates(.success(snapshot()))
+        let (vm, defaults, suite) = try liveHome(items: [annual], provider: rates)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await vm.load()
+        #expect(await rates.requests() == 1)
+        #expect(vm.monthSchedule?.occurrences.isEmpty == true)
+        #expect(vm.screenState.monthlyAggregation?.planned.total?.amount == 0)
+        #expect(vm.screenState.monthlyAggregation?.planned.rateMetadata == nil)
+        #expect(vm.overviewInsight?.kind == .annualScale)
+        #expect(vm.planStatus.lines.isEmpty)
+        #expect(vm.planStatus.showsAmount)
+        #expect(digits(vm.overviewInsight?.primary ?? "") == "900")
+        #expect(vm.screenState.insightRateMetadata == SpendAggregationRateMetadata(snapshot: snapshot()))
+    }
+
+    @Test("Partial FX preserves conversion provenance without displaying a subtotal as a complete plan")
+    func partialConversion() async throws {
+        let items = [
+            try item(title: "USD", amount: 1, currencyCode: "USD", day: 15),
+            try item(title: "EUR", currencyCode: "EUR", day: 20)
+        ]
+        let stale = ExchangeRateSnapshot(exchangeRates: snapshot().exchangeRates, freshness: .stale(age: 25_200))
+        let (vm, defaults, suite) = try liveHome(items: items, provider: RecordingRates(.success(stale)))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await vm.load()
+        let aggregation = try #require(vm.screenState.monthlyAggregation)
+        let subtotal = try money(90)
+        #expect(aggregation.planned == .partial(
+            total: subtotal, missingCurrencyCodes: ["EUR"], rateMetadata: SpendAggregationRateMetadata(snapshot: stale)
+        ))
+        #expect(aggregation.remaining == aggregation.planned)
+        #expect(vm.planStatus.lines.contains { $0.contains("EUR") })
+        #expect(!vm.planStatus.showsAmount)
+        #expect(!vm.planStatus.isPartial)
+        #expect(vm.planStatus.lines.count == 1)
+        let libraryStyle = MetricStatus(aggregation.planned, snapshot: stale)
+        #expect(libraryStyle.showsAmount && libraryStyle.isPartial)
+        #expect(libraryStyle.lines.first == String(localized: "Частичная сумма"))
+        #expect(libraryStyle.lines.count == 3)
+        #expect(vm.planStatus.lines == Array(libraryStyle.lines.dropFirst().dropLast()))
+        #expect(vm.monthlyPlan.primaryStyle == .statement)
+        #expect(vm.overviewInsight == nil)
+        #expect(vm.screenState.insightAggregation?.missingCurrencyCodes == ["EUR"])
+        #expect(vm.screenState.insightRateMetadata == SpendAggregationRateMetadata(snapshot: stale))
+        #expect(vm.screenState.fxResult?.completeness == .partial)
+        #expect(vm.screenState.fxResult?.isPreview == false)
+    }
+
+    @Test("The selected local same-day insight does not inherit monthly FX")
+    func localInsightWithConvertedPlan() async throws {
+        let items = try [
+            item(title: "A", day: 15), item(title: "B", day: 15), item(title: "C", day: 15),
+            item(title: "USD", currencyCode: "USD", day: 25)
+        ]
+        let (vm, defaults, suite) = try liveHome(items: items, provider: RecordingRates(.success(snapshot())))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        await vm.load()
+        #expect(vm.screenState.monthlyAggregation?.planned.rateMetadata != nil)
+        #expect(vm.screenState.insightAggregation?.total?.amount == 300)
+        #expect(vm.screenState.insightRateMetadata == nil)
+    }
+
+    @Test("A cancelled reload cannot publish over a complete Home snapshot")
+    func cancelledReload() async throws {
+        let rates = DeferredRates()
+        let usd = try item(title: "USD", amount: 1, currencyCode: "USD", day: 15)
+        let (vm, defaults, suite) = try liveHome(items: [usd], provider: rates)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = Task { await vm.load() }
+        await rates.waitForRequests(1)
+        await rates.resume(at: 0, snapshot: snapshot())
+        await first.value
+        let accepted = vm.screenState
+        #expect(accepted.monthlyAggregation?.planned.total?.amount == 90)
+
+        let reload = Task { await vm.load(forceReload: true) }
+        await rates.waitForRequests(2)
+        #expect(vm.isRefreshingFX)
+        #expect(vm.screenState == accepted)
+        reload.cancel()
+        await rates.resume(at: 0, snapshot: snapshot(rubRate: 95))
+        await reload.value
+        #expect(!vm.isRecalculating)
+        #expect(vm.screenState == accepted)
     }
 
     // MARK: FX completeness

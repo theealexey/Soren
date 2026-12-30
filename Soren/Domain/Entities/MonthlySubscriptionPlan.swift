@@ -10,6 +10,14 @@ struct MonthlySubscriptionPlan: Equatable, Sendable {
     let chargeCount: Int
     let remainingTotal: Money
     let remainingChargeCount: Int
+    var plannedRateMetadata: SpendAggregationRateMetadata? = nil
+    var remainingRateMetadata: SpendAggregationRateMetadata? = nil
+}
+
+/// Keep conversion diagnostics even when a partial subtotal cannot be a plan.
+struct MonthlyPlanAggregation: Equatable, Sendable {
+    let planned: RecurringSpendAggregationResult
+    let remaining: RecurringSpendAggregationResult
 }
 
 struct ScheduledChargeOccurrence: Equatable, Hashable, Sendable {
@@ -28,4 +36,7 @@ struct CurrentMonthSubscriptionPlanSnapshot: Equatable, Sendable {
     let plan: MonthlySubscriptionPlan?
     let scheduledCharges: [ScheduledChargeOccurrence]
     let statusCounts: SubscriptionStatusCounts
+    var aggregation: MonthlyPlanAggregation? = nil
+    var isScheduleMonetarilyComplete = true
+    var annualScaleRequiresExchangeRates = false
 }

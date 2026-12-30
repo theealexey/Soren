@@ -52,7 +52,7 @@ struct CalendarView: View {
             }
         }
         .background(SoftClubColor.canvas.ignoresSafeArea())
-        .task(id: container.refreshIdentity) {
+        .task(id: container.refreshIdentity(for: .calendar)) {
             if viewModel == nil { viewModel = container.makeCalendarViewModel() }
             viewModel?.load(forceReload: true)
         }
@@ -110,7 +110,7 @@ struct CalendarView: View {
             monthHeader(vm)
                 .padding(.horizontal, Spacing.lg)
             calendarBoard(vm, availableWidth: width)
-            CalendarMonthSummary(aggregation: vm.monthlyAggregation, hasEvents: vm.hasMonthlyEvents,
+            CalendarMonthSummary(aggregation: vm.monthlyAggregation, status: vm.monthStatus, hasEvents: vm.hasMonthlyEvents || vm.incompleteMonthSchedule,
                                  availableWidth: informationWidth)
                 .padding(.horizontal, Spacing.lg)
                 .padding(.top, Spacing.sm)

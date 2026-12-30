@@ -392,20 +392,27 @@ final class RecurringCostRenderingTests: XCTestCase {
         let mount = try Mount(AnalyticsView().environment(container))
         defer { mount.close() }
 
+        let missingCode = "GBP"
         let expected = includesLocalAmount
-            ? String(localized: "Частично")
-            : String(localized: "Курсы валют недоступны")
+            ? String(localized: "Частичная сумма")
+            : String(localized: "Нет курсов для \(missingCode)")
+        func matchesExpected(_ line: String) -> Bool {
+            includesLocalAmount
+                ? line.localizedCaseInsensitiveContains(expected)
+                : line.caseInsensitiveCompare(expected) == .orderedSame
+        }
+
         var image = mount.image()
         var lines: [String] = []
         for _ in 0..<24 {
             try await Task.sleep(for: .milliseconds(100))
             image = mount.image()
             lines = try recognizedText(in: image)
-            if lines.contains(where: { $0.localizedCaseInsensitiveContains(expected) }),
+            if lines.contains(where: matchesExpected),
                lines.contains(where: { $0.contains("GBP") }) { break }
         }
         capture(image, name: includesLocalAmount ? "analytics-partial-fx" : "analytics-unavailable-fx")
-        XCTAssertTrue(lines.contains { $0.localizedCaseInsensitiveContains(expected) }, "\(lines)")
+        XCTAssertTrue(lines.contains(where: matchesExpected), "\(lines)")
         XCTAssertTrue(lines.contains { $0.contains("GBP") }, "\(lines)")
         if includesLocalAmount {
             for digits in ["123456789", "1481481468"] {

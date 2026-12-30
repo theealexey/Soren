@@ -234,6 +234,26 @@ extension RecurringItem {
 // MARK: - Computed Properties
 
 extension RecurringItem {
+    var isInArchive: Bool { status == .archived || archivedAt != nil }
+
+    /// Normalized current cost is independent of the next scheduled occurrence.
+    func isCurrentObligation(on today: CivilDate) throws -> Bool {
+        guard !isInArchive else { return false }
+        switch status {
+        case .active, .dueSoon, .dueToday, .overdue, .failed:
+            break
+        case .trial, .paused, .cancelled, .archived:
+            return false
+        }
+        guard try BillingCivilDay.civilDate(fromCanonicalDate: startDate) <= today else {
+            return false
+        }
+        if let endDate {
+            return try BillingCivilDay.civilDate(fromCanonicalDate: endDate) >= today
+        }
+        return true
+    }
+
     /// Monthly-normalised cost in the item's native currency.
     var monthlyEquivalent: Decimal {
         get throws { try annualEquivalent / 12 }

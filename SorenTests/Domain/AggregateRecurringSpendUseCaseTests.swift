@@ -38,6 +38,24 @@ struct AggregateRecurringSpendUseCaseTests {
         )
     }
 
+    @Test("Publication confirmation changes revision even with identical payload and fetch time")
+    @MainActor
+    func sourceDateIdentity() throws {
+        let quote = snapshot()
+        let legacy = ExchangeRateSnapshot(exchangeRates: quote.exchangeRates, freshness: quote.freshness,
+                                          verifiedProviderDate: nil)
+        let revisions = ExchangeRateRevisions()
+        revisions.accept(legacy, delivery: 1)
+        let first = try #require(revisions.current)
+        #expect(first.snapshot.verifiedProviderDate == nil)
+        revisions.accept(quote, delivery: 2)
+        #expect(revisions.current?.id == 2)
+        #expect(revisions.current?.snapshot.verifiedProviderDate == start.addingTimeInterval(-3_600))
+        #expect(revisions.current?.snapshot.fetchedAt == start.addingTimeInterval(-60))
+        revisions.accept(quote, delivery: 3)
+        #expect(revisions.current?.id == 2)
+    }
+
     @Test("Same-currency values aggregate without an FX snapshot")
     func sameCurrencyDoesNotNeedRates() throws {
         let staleSnapshot = snapshot(freshness: .stale(age: 7_200))
@@ -53,6 +71,7 @@ struct AggregateRecurringSpendUseCaseTests {
 
         let total = try #require(result.total)
         #expect(result.isComplete)
+        #expect(FXResultState([result], revision: 1) == nil)
         #expect(total == (try Money(amount: 600, currencyCode: "RUB")))
         #expect(result.rateMetadata == nil)
     }

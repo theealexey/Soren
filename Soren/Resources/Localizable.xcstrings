@@ -1,6 +1,66 @@
 {
   "sourceLanguage" : "ru",
   "strings" : {
+    "Нет курсов для %@ в прогнозе" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Missing forecast rates for %@" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Нет курсов для %@ в прогнозе" } }
+      }
+    },
+    "Прогноз недоступен: неполное расписание" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Forecast unavailable: incomplete schedule" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Прогноз недоступен: неполное расписание" } }
+      }
+    },
+    "Не удалось рассчитать" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to calculate" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось рассчитать" } }
+      }
+    },
+    "Сумма недоступна: расписание неполное" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Total unavailable: schedule incomplete" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Сумма недоступна: расписание неполное" } }
+      }
+    },
+    "Не удалось определить валюту отчёта" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Couldn’t determine the reporting currency" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось определить валюту отчёта" } }
+      }
+    },
+    "Не удалось пересчитать: %@" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Couldn’t convert: %@" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Не удалось пересчитать: %@" } }
+      }
+    },
+    "Частичная сумма" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Partial total" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Частичная сумма" } }
+      }
+    },
+    "Дата курса неизвестна" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Exchange rate date unknown" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Дата курса неизвестна" } }
+      }
+    },
+    "По курсу от %@" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Using rates from %@" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "По курсу от %@" } }
+      }
+    },
+    "Пересчитываем суммы…" : {
+      "localizations" : {
+        "en" : { "stringUnit" : { "state" : "translated", "value" : "Recalculating amounts…" } },
+        "ru" : { "stringUnit" : { "state" : "translated", "value" : "Пересчитываем суммы…" } }
+      }
+    },
     "storeRecovery.openFailed.title" : {
       "localizations" : {
         "en" : { "stringUnit" : { "state" : "translated", "value" : "Unable to open the data store" } },
