@@ -474,3 +474,166 @@ final class RecurringCostRenderingTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Analytics category navigation
+
+final class AnalyticsCategoryNavigationTests: XCTestCase {
+    @MainActor
+    private func item(_ category: ItemCategory, amount: Decimal = 100, currency: String = "RUB") throws -> RecurringItem {
+        let day = try BillingCivilDay.civilDate(containing: .now, in: .current)
+        let anchor = try BillingCivilDay.canonicalDate(for: day)
+        return RecurringItem(title: "Shared", category: category, amount: amount, currencyCode: currency,
+                             startDate: anchor, nextChargeDate: anchor, chargeReminder: .never)
+    }
+
+    @MainActor
+    private func setupCategory(_ items: [RecurringItem]) throws -> (AppContainer, AnalyticsViewModel, AnalyticsCategoryNavigation) {
+        let fixture = try InMemoryPersistenceFixture()
+        try fixture.recurringItems.saveAll(items)
+        let suite = "AnalyticsCategoryNavigationTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { UserDefaults(suiteName: suite)?.removePersistentDomain(forName: suite) }
+        let preferences = UserPreferencesRepository(defaults: defaults)
+        var settings = preferences.load()
+        settings.defaultCurrencyCode = "RUB"
+        preferences.save(settings)
+        let container = AppContainer(repositories: fixture.repositories, preferences: preferences)
+        let model = container.makeAnalyticsViewModel()
+        model.load()
+        let navigation = AnalyticsCategoryNavigation()
+        navigation.publishedSource = container.refreshIdentity
+        navigation.selection = .init(id: .cloud)
+        return (container, model, navigation)
+    }
+
+    @MainActor
+    func testEqualTotalsResolveByCategoryAndRejectForeignUUID() async throws {
+        let cloud = try item(.cloud)
+        let video = try item(.video)
+        let (container, model, navigation) = try setupCategory([video, cloud])
+        let detail = try XCTUnwrap(navigation.detail(in: model, container: container))
+        XCTAssertEqual(detail.monthlyTotal, 100)
+        XCTAssertEqual(detail.members.map(\.id), [cloud.id])
+        navigation.open(video.id, in: model, container: container)
+        XCTAssertNil(navigation.details)
+        navigation.selection = .init(id: .video)
+        let second = try XCTUnwrap(navigation.detail(in: model, container: container))
+        XCTAssertEqual(second.monthlyTotal, 100)
+        XCTAssertEqual(second.members.map(\.id), [video.id])
+        navigation.open(video.id, in: model, container: container)
+        let visit = try XCTUnwrap(navigation.details)
+        XCTAssertEqual(visit.item.id, video.id)
+        navigation.open(video.id, in: model, container: container)
+        XCTAssertTrue(navigation.details === visit)
+    }
+
+    @MainActor
+    func testPreviewWaitsAndQuoteReorderingKeepsTheSelectedKey() async throws {
+        let cloud = try item(.cloud, amount: 10, currency: "USD")
+        let video = try item(.video, amount: 930)
+        let (container, model, navigation) = try setupCategory([cloud, video])
+        XCTAssertTrue(model.screenState.isFXPreview)
+        XCTAssertNil(navigation.detail(in: model, container: container))
+        XCTAssertFalse(navigation.shouldDismiss(in: model, container: container))
+        let now = Date.now
+        for (index, rate) in [90, 95].enumerated() {
+            let quote = ExchangeRates(base: "USD", date: now, rates: ["RUB": Decimal(rate)], fetchedAt: now)
+            model.exchangeRatesChanged(.init(id: UInt64(index + 1), snapshot: .init(exchangeRates: quote, freshness: .fresh)))
+            let detail = try XCTUnwrap(navigation.detail(in: model, container: container))
+            XCTAssertEqual(model.screenState.categoryBreakdown.first?.category, index == 0 ? .video : .cloud)
+            XCTAssertEqual(detail.category, .cloud)
+            XCTAssertEqual(detail.members.map(\.id), [cloud.id])
+            XCTAssertEqual(detail.monthlyTotal, Decimal(rate * 10))
+            XCTAssertEqual(detail.members.first?.monthlyAmount, detail.monthlyTotal)
+            XCTAssertEqual(detail.members.first?.conversionRate, detail.conversionRate)
+            XCTAssertNotNil(detail.conversionRate)
+            XCTAssertEqual(container.itemsVersion, 0)
+        }
+    }
+
+    @MainActor
+    func testPopInvalidatesOnceAndCannotReopenBeforePublication() async throws {
+        var cloud = try item(.cloud)
+        let (container, model, navigation) = try setupCategory([cloud])
+        navigation.open(cloud.id, in: model, container: container)
+        XCTAssertEqual(navigation.details?.item.amount, 100)
+        cloud.amount = 249
+        try container.repositories.recurringItems.update(cloud)
+        navigation.finishVisit(in: container)
+        navigation.finishVisit(in: container)
+        XCTAssertEqual(container.itemsVersion, 1)
+        XCTAssertNil(navigation.detail(in: model, container: container))
+        XCTAssertFalse(navigation.shouldDismiss(in: model, container: container))
+        navigation.open(cloud.id, in: model, container: container)
+        XCTAssertNil(navigation.details)
+        model.load(forceReload: true)
+        navigation.publishedSource = container.refreshIdentity
+        XCTAssertEqual(navigation.detail(in: model, container: container)?.monthlyTotal, 249)
+        navigation.open(cloud.id, in: model, container: container)
+        XCTAssertEqual(navigation.details?.item.id, cloud.id)
+        XCTAssertEqual(navigation.details?.item.amount, 249)
+    }
+
+    @MainActor
+    func testClosingFromDetailsConsumesTheSameVisitAsPop() async throws {
+        let cloud = try item(.cloud)
+        let (container, model, navigation) = try setupCategory([cloud])
+        navigation.open(cloud.id, in: model, container: container)
+        XCTAssertEqual(navigation.details?.item.id, cloud.id)
+        navigation.selection = nil
+        navigation.finishVisit(in: container)
+        XCTAssertEqual(container.itemsVersion, 1)
+        XCTAssertNil(navigation.details)
+        navigation.finishVisit(in: container)
+        XCTAssertEqual(container.itemsVersion, 1)
+    }
+
+    @MainActor
+    func testClosingOnlyTheCategoryDoesNotInvalidate() async throws {
+        let (container, model, navigation) = try setupCategory([item(.cloud)])
+        let revision = model.aggregationRevision
+        XCTAssertEqual(navigation.detail(in: model, container: container)?.monthlyTotal, 100)
+        navigation.selection = nil
+        navigation.finishVisit(in: container)
+        XCTAssertEqual(container.itemsVersion, 0)
+        XCTAssertEqual(model.aggregationRevision, revision)
+    }
+
+    @MainActor
+    func testLastMemberRemovalWaitsForPublicationAndProtectsOpenDetails() async throws {
+        let cloud = try item(.cloud)
+        let (container, model, navigation) = try setupCategory([cloud])
+        navigation.open(cloud.id, in: model, container: container)
+        let visit = try XCTUnwrap(navigation.details)
+        try container.repositories.recurringItems.delete(id: cloud.id)
+        model.load(forceReload: true)
+        XCTAssertTrue(model.screenState.categoryBreakdown.isEmpty)
+        XCTAssertFalse(navigation.shouldDismiss(in: model, container: container))
+        XCTAssertTrue(navigation.details === visit)
+        navigation.finishVisit(in: container)
+        XCTAssertFalse(navigation.shouldDismiss(in: model, container: container))
+        model.load(forceReload: true)
+        navigation.publishedSource = container.refreshIdentity
+        XCTAssertTrue(navigation.shouldDismiss(in: model, container: container))
+        XCTAssertNil(navigation.detail(in: model, container: container))
+    }
+
+    @MainActor
+    func testMovingAnItemInvalidatesOnlyItsFormerMembership() async throws {
+        var moved = try item(.cloud, amount: 200)
+        let kept = try item(.cloud, amount: 15)
+        let (container, model, navigation) = try setupCategory([moved, kept])
+        moved.category = .video
+        try container.repositories.recurringItems.update(moved)
+        model.load(forceReload: true)
+        navigation.open(moved.id, in: model, container: container)
+        XCTAssertNil(navigation.details)
+        XCTAssertEqual(navigation.detail(in: model, container: container)?.members.map(\.id), [kept.id])
+        XCTAssertEqual(navigation.detail(in: model, container: container)?.monthlyTotal, 15)
+        navigation.selection = .init(id: .video)
+        navigation.open(moved.id, in: model, container: container)
+        XCTAssertEqual(navigation.details?.item.id, moved.id)
+        XCTAssertEqual(navigation.details?.item.category, .video)
+        XCTAssertEqual(navigation.detail(in: model, container: container)?.monthlyTotal, 200)
+    }
+}

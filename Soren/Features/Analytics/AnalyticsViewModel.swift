@@ -49,6 +49,8 @@ struct CategorySpend: Identifiable, Equatable {
 
     var id: String { category.rawValue }
     var conversionRate: SpendAggregationRateMetadata? = nil
+    /// All monthly contributions from the same calculation as the category total.
+    var members: [TopSpendRowModel] = []
 }
 
 /// Complete monthly spend for one provider, normalized to reporting currency.
@@ -71,9 +73,9 @@ struct AnalyticsTrendComparison: Equatable {
 
 // MARK: - Top Spend Row Model
 
-/// Pre-computed reporting-currency contribution for Top Subscriptions.
+/// Reporting-currency contribution shared by category detail and Top Subscriptions.
 /// `navigationItem` retains the original authoritative amount and currency.
-struct TopSpendRowModel: Identifiable {
+struct TopSpendRowModel: Identifiable, Equatable {
     let id: UUID
     let title: String
     let subtitle: String?
@@ -348,7 +350,11 @@ final class AnalyticsViewModel: ExchangeRateObserver {
             }
 
             let unused = try aggregateMonthly(unusedItems, snapshot: snapshot)
-            let categoryBreakdown = try buildCategoryBreakdown(items, grandTotal: monthlyTotal ?? .zero, snapshot: snapshot)
+            let rows = try buildMonthlyRows(items, snapshot: snapshot)
+            let categoryBreakdown = try buildCategoryBreakdown(
+                rows, grandTotal: monthlyTotal ?? .zero, snapshot: snapshot
+            )
+            let ranked = rows.sorted { $0.monthlyAmount > $1.monthlyAmount }
             let providerBreakdown = try buildProviderBreakdown(items, snapshot: snapshot)
 
             screenState = AnalyticsScreenState(
@@ -359,7 +365,7 @@ final class AnalyticsViewModel: ExchangeRateObserver {
                 monthlyProjections: projections,
                 forecastMonths: forecastMonths,
                 trendComparison: buildTrendComparison(projections),
-                topItems: try buildTopRows(items, snapshot: snapshot),
+                topItems: Array(ranked.prefix(5)),
                 annualItems: annualItems,
                 unusedItems: unusedItems,
                 defaultCurrency: reportingCurrencyCode,
@@ -458,22 +464,26 @@ final class AnalyticsViewModel: ExchangeRateObserver {
     // MARK: - Complete-only Comparisons
 
     private func buildCategoryBreakdown(
-        _ items: [RecurringItem],
+        _ rows: [TopSpendRowModel],
         grandTotal: Decimal,
         snapshot: ExchangeRateSnapshot?
     ) throws -> [CategorySpend] {
-        guard grandTotal > .zero else { return [] }
-
-        let grouped = Dictionary(grouping: items, by: \.category)
-        return try grouped.compactMap { category, categoryItems in
-            let result = try aggregateMonthly(categoryItems, snapshot: snapshot)
+        guard grandTotal > .zero, rows.count == items.count else { return [] }
+        let grouped = Dictionary(grouping: rows, by: \.category)
+        return try grouped.compactMap { category, members in
+            // Aggregate original obligations in input order, before either presentation sort.
+            let result = try aggregateMonthly(members.map(\.navigationItem), snapshot: snapshot)
             guard result.isComplete, let total = result.total else { return nil }
             return CategorySpend(
                 category: category,
                 monthlyTotal: total.amount,
-                itemCount: categoryItems.count,
+                itemCount: members.count,
                 proportion: NSDecimalNumber(decimal: total.amount / grandTotal).doubleValue,
-                conversionRate: result.rateMetadata
+                conversionRate: result.rateMetadata,
+                members: members.sorted { lhs, rhs in
+                    if lhs.monthlyAmount != rhs.monthlyAmount { return lhs.monthlyAmount > rhs.monthlyAmount }
+                    return lhs.id.uuidString < rhs.id.uuidString
+                }
             )
         }
         .sorted { $0.monthlyTotal > $1.monthlyTotal }
@@ -513,7 +523,7 @@ final class AnalyticsViewModel: ExchangeRateObserver {
         .sorted { $0.monthlyTotal > $1.monthlyTotal }
     }
 
-    private func buildTopRows(
+    private func buildMonthlyRows(
         _ items: [RecurringItem],
         snapshot: ExchangeRateSnapshot?
     ) throws -> [TopSpendRowModel] {
@@ -532,9 +542,6 @@ final class AnalyticsViewModel: ExchangeRateObserver {
                 conversionRate: result.rateMetadata
             )
         }
-        .sorted { $0.monthlyAmount > $1.monthlyAmount }
-        .prefix(5)
-        .map { $0 }
     }
 
     private func buildTrendComparison(

@@ -115,6 +115,11 @@ struct AnalyticsScreenState {
     var categoryRate: SpendAggregationRateMetadata?
     var topRate: SpendAggregationRateMetadata?
 
+    /// Resolve the selection in this snapshot even when an FX revision changes the ranking.
+    func categoryDetail(for category: ItemCategory) -> CategorySpend? {
+        categoryBreakdown.first { $0.category == category }
+    }
+
     func status(for result: RecurringSpendAggregationResult?, active: Bool) -> MetricStatus {
         MetricStatus(result, active: active, preview: isFXPreview, failed: normalizationError != nil,
                      snapshot: calculationQuote)

@@ -345,7 +345,10 @@ struct AnalyticsCurrencyAggregationTests {
         private var responses: [RateResponse]
         private var requestCount = 0
 
-        init(responses: [RateResponse]) {
+        let revisions: ExchangeRateRevisions?
+
+        init(responses: [RateResponse], revisions: ExchangeRateRevisions? = nil) {
+            self.revisions = revisions
             self.responses = responses
         }
 
@@ -643,6 +646,245 @@ struct AnalyticsCurrencyAggregationTests {
         await refresh(vm)
 
         #expect(vm.screenState.monthlyAggregation?.rateMetadata?.freshness == .stale(age: age))
+    }
+
+    // MARK: - Category drill-down
+
+    private func member(_ key: UInt8, _ category: ItemCategory, _ amount: Decimal,
+                        cycle: BillingCycle = .monthly, currency: String = "RUB") throws -> RecurringItem {
+        RecurringItem(
+            id: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, key)),
+            title: "Shared", providerName: "Shared", category: category, amount: amount,
+            currencyCode: currency, billingCycle: cycle, startDate: try canonical(),
+            nextChargeDate: try canonical(2026, 10, 21)
+        )
+    }
+
+    @Test("Category identity survives identical providers, titles and tied totals", arguments: [100, 250])
+    func categoryMembershipByIdentity(videoPrice: Int) throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let cloud = try member(1, .cloud, 100)
+        let video = try member(2, .video, Decimal(videoPrice))
+        let music = try member(3, .music, 100)
+        let repository = ForecastRepository([music, video, cloud])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository)
+        vm.load()
+
+        let state = vm.screenState
+        #expect(state.categoryBreakdown.map(\.monthlyTotal) == [Decimal(videoPrice), 100, 100])
+        for item in [cloud, video, music, cloud] {
+            let group = try #require(state.categoryDetail(for: item.category))
+            #expect(group.category == item.category)
+            #expect(group.itemCount == 1)
+            #expect(group.monthlyTotal == item.amount)
+            #expect(group.members.map(\.id) == [item.id])
+            #expect(group.members.map(\.navigationItem) == [item])
+            #expect(group.members.first?.monthlyAmount == item.amount)
+        }
+        #expect(state.categoryDetail(for: .books) == nil)
+    }
+
+    @Test("Category members include rows below the cutoff and break equal contributions by UUID only in detail")
+    func categoryMembersBeforeRankingLimit() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let first = try member(1, .cloud, 300)
+        let second = try member(2, .cloud, 300)
+        let rest = try (3...6).map { try member(UInt8($0), .cloud, Decimal(7 - $0) * 10) }
+        let video = try member(7, .video, 500)
+        let repository = ForecastRepository([second, first, video] + Array(rest.reversed()))
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository)
+        vm.load()
+
+        let group = try #require(vm.screenState.categoryDetail(for: .cloud))
+        #expect(group.itemCount == 6)
+        #expect(group.monthlyTotal == 700)
+        #expect(group.members.map(\.id) == ([first, second] + rest).map(\.id))
+        #expect(group.members.map(\.monthlyAmount) == [300, 300, 40, 30, 20, 10])
+        #expect(vm.screenState.topItems.map(\.id) == [video.id, second.id, first.id, rest[0].id, rest[1].id])
+    }
+
+    @Test("Category rows retain the exact normalized contribution and the original annual navigation item")
+    func categoryMembersPreservePrecision() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let annual = try member(1, .music, 1_200, cycle: .annual)
+        let tiny = try member(2, .music, decimal("0.03"), cycle: .annual)
+        let monthly = try member(3, .music, decimal("0.0049"))
+        let vm = try scheduledViewModel(ForecastRepository([tiny, annual, monthly]), preferences: fixture.repository)
+        vm.load()
+
+        let group = try #require(vm.screenState.categoryDetail(for: .music))
+        let amounts = try ["100", "0.0049", "0.0025"].map { try decimal($0) }
+        let total = try decimal("100.0074")
+        #expect(group.monthlyTotal == total)
+        #expect(group.members.map(\.monthlyAmount) == amounts)
+        #expect(group.members.map(\.navigationItem) == [annual, monthly, tiny])
+        #expect(group.members.map(\.id) == [annual.id, monthly.id, tiny.id])
+        #expect(group.members.allSatisfy { $0.currency == "RUB" && $0.conversionRate == nil })
+        #expect(group.conversionRate == nil)
+    }
+
+    @Test("Members use current civil obligations including the end day, independent of next charge")
+    func categoryMemberEligibility() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let statuses: [ItemStatus] = [.active, .dueSoon, .dueToday, .overdue, .failed,
+                                      .trial, .paused, .cancelled, .archived]
+        var items = try statuses.enumerated().map { index, status in
+            var item = try member(UInt8(index), .cloud, Decimal(index + 1) * 10)
+            item.status = status
+            return item
+        }
+        items[0].endDate = try canonical(2026, 10, 21)
+        var archived = try member(10, .cloud, 600)
+        archived.archivedAt = try canonical()
+        var future = try member(11, .cloud, 700)
+        future.startDate = try canonical(2026, 10, 22)
+        future.nextChargeDate = future.startDate
+        var expired = try member(12, .cloud, 800)
+        expired.endDate = try canonical(2026, 10, 20)
+        let repository = ForecastRepository(items + [archived, future, expired])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository)
+        vm.load()
+
+        let group = try #require(vm.screenState.categoryDetail(for: .cloud))
+        #expect(group.monthlyTotal == 150)
+        #expect(group.itemCount == 5)
+        #expect(group.members.map(\.id) == [items[4].id, items[3].id, items[2].id, items[1].id, items[0].id])
+        #expect(group.members.map(\.monthlyAmount) == [50, 40, 30, 20, 10])
+    }
+
+    @Test("Shared FX publications reprice category and members together without refetching on lookup")
+    func categoryRevisionAndLookup() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let revisions = ExchangeRateRevisions()
+        let provider = RecordingExchangeRateProvider(responses: [], revisions: revisions)
+        let annual = try member(1, .cloud, 120, cycle: .annual, currency: "USD")
+        let local = try member(2, .cloud, 10)
+        let video = try member(3, .video, 930)
+        let repository = ForecastRepository([local, video, annual])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        vm.load()
+        #expect(vm.screenState.categoryDetail(for: .cloud) == nil)
+        let reads = repository.allReads
+        let firstQuote = snapshot(rubRate: 90)
+        revisions.accept(firstQuote, delivery: 1)
+        let first = vm.screenState
+        let cloud = try #require(first.categoryDetail(for: .cloud))
+        #expect(first.appliedFXRevision == 1)
+        #expect(first.categoryBreakdown.map(\.category) == [.video, .cloud])
+        #expect(cloud.monthlyTotal == 910)
+        #expect(cloud.members.map(\.monthlyAmount) == [900, 10])
+        #expect(cloud.members.map(\.navigationItem) == [annual, local])
+        #expect(cloud.members.first?.conversionRate == cloud.conversionRate)
+        #expect(cloud.conversionRate != nil)
+        #expect(cloud.members.last?.conversionRate == nil)
+
+        let nextQuote = snapshot(rubRate: 95, freshness: .stale(age: 25_200))
+        revisions.accept(nextQuote, delivery: 2)
+        let second = vm.screenState
+        let updated = try #require(second.categoryDetail(for: .cloud))
+        #expect(second.appliedFXRevision == 2)
+        #expect(second.categoryBreakdown.map(\.category) == [.cloud, .video])
+        #expect(updated.monthlyTotal == 960)
+        #expect(updated.members.map(\.monthlyAmount) == [950, 10])
+        #expect(updated.members.map(\.id) == [annual.id, local.id])
+        #expect(updated.members.allSatisfy { $0.currency == "RUB" })
+        #expect(updated.members.first?.conversionRate == updated.conversionRate)
+        #expect(updated.conversionRate?.freshness == .stale(age: 25_200))
+        #expect(updated.members.last?.conversionRate == nil)
+        #expect(second.categoryDetail(for: .video)?.members.map(\.id) == [video.id])
+        #expect(first.categoryDetail(for: .cloud)?.monthlyTotal == 910)
+        #expect(repository.allReads == reads)
+        #expect(repository.activeReads == 0)
+        #expect(repository.categoryReads == 0)
+        #expect(repository.idReads == 0)
+        #expect(await provider.requests() == 0)
+    }
+
+    @Test("Partial, unavailable and invalid calculations discard the entire previous category population")
+    func categoryMembersRequireCompleteResults() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let local = try member(1, .music, 30)
+        let foreign = try member(2, .cloud, 10, currency: "GBP")
+        let repository = ForecastRepository([local])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository)
+        vm.load()
+        #expect(vm.screenState.categoryDetail(for: .music)?.members.map(\.id) == [local.id])
+
+        repository.items = [local, foreign]
+        vm.load(forceReload: true)
+        #expect(vm.screenState.monthlyAggregation?.total?.amount == 30)
+        #expect(vm.screenState.monthlyAggregation?.missingCurrencyCodes == ["GBP"])
+        #expect(vm.screenState.categoryDetail(for: .music) == nil)
+        #expect(vm.screenState.categoryDetail(for: .cloud) == nil)
+
+        repository.items = [foreign]
+        vm.load(forceReload: true)
+        #expect(vm.screenState.monthlyAggregation?.total == nil)
+        #expect(vm.screenState.monthlyAggregation?.missingCurrencyCodes == ["GBP"])
+        #expect(vm.screenState.categoryBreakdown.isEmpty)
+
+        repository.items = [local]
+        vm.load(forceReload: true)
+        #expect(vm.screenState.categoryDetail(for: .music)?.monthlyTotal == 30)
+        repository.items = [try member(3, .music, 50, cycle: .custom(days: 0))]
+        vm.load(forceReload: true)
+        #expect(vm.screenState.normalizationError != nil)
+        #expect(vm.screenState.categoryDetail(for: .music) == nil)
+    }
+
+    @Test("An obsolete FX completion cannot repopulate a category removed during refresh")
+    func categoryMembershipRejectsObsoleteSource() async throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        let provider = ControlledExchangeRateProvider()
+        let cloud = try member(1, .cloud, 10, currency: "USD")
+        let video = try member(2, .video, 600)
+        let repository = ForecastRepository([cloud, video])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository, provider: provider)
+        vm.load()
+        let revision = vm.aggregationRevision
+        let pending = Task { await vm.refreshCurrencyAggregation(revision: revision) }
+        await provider.waitForRequests(1)
+        #expect(vm.screenState.categoryBreakdown.isEmpty)
+
+        repository.items = [video]
+        vm.load(forceReload: true)
+        let accepted = try #require(vm.screenState.categoryDetail(for: .video))
+        #expect(accepted.members.map(\.id) == [video.id])
+        #expect(accepted.monthlyTotal == 600)
+        await provider.succeedRequest(at: 0, with: snapshot(rubRate: 95))
+        await pending.value
+        #expect(vm.screenState.categoryDetail(for: .cloud) == nil)
+        #expect(vm.screenState.categoryDetail(for: .video) == accepted)
+        #expect(vm.screenState.categoryBreakdown.map(\.monthlyTotal) == [600])
+        #expect(await provider.requests() == 1)
+    }
+
+    @Test("Reload replaces membership even if item identity and category totals are unchanged")
+    func categoryDisappearsAfterReload() throws {
+        let fixture = try preferences()
+        defer { fixture.cleanUp() }
+        var moved = try member(1, .cloud, 120)
+        let repository = ForecastRepository([moved])
+        let vm = try scheduledViewModel(repository, preferences: fixture.repository)
+        vm.load()
+        #expect(vm.screenState.categoryDetail(for: .cloud)?.members.map(\.id) == [moved.id])
+        moved.category = .video
+        repository.items = [moved]
+        vm.load(forceReload: true)
+        #expect(vm.screenState.categoryDetail(for: .cloud) == nil)
+        let video = try #require(vm.screenState.categoryDetail(for: .video))
+        #expect(video.monthlyTotal == 120)
+        #expect(video.members.map(\.navigationItem) == [moved])
+        repository.items = []
+        vm.load(forceReload: true)
+        #expect(vm.screenState.categoryDetail(for: .video) == nil)
     }
 
     @Test("Category totals are grouped only after conversion")
@@ -1265,6 +1507,8 @@ extension AnalyticsCurrencyAggregationTests {
     private final class ForecastRepository: RecurringItemRepository {
         var items: [RecurringItem]
         var allReads = 0
+        var categoryReads = 0
+        var idReads = 0
         var activeReads = 0
         var readError: RateProviderError?
         init(_ items: [RecurringItem]) { self.items = items }
@@ -1280,8 +1524,14 @@ extension AnalyticsCurrencyAggregationTests {
             }
         }
         func fetchUpcoming(within days: Int, from date: Date) throws -> [RecurringItem] { [] }
-        func fetchByCategory(_ category: ItemCategory) throws -> [RecurringItem] { [] }
-        func fetch(id: UUID) throws -> RecurringItem? { items.first { $0.id == id } }
+        func fetchByCategory(_ category: ItemCategory) throws -> [RecurringItem] {
+            categoryReads += 1
+            return []
+        }
+        func fetch(id: UUID) throws -> RecurringItem? {
+            idReads += 1
+            return items.first { $0.id == id }
+        }
         func save(_ item: RecurringItem) throws {}
         func update(_ item: RecurringItem) throws {}
         func delete(id: UUID) throws {}

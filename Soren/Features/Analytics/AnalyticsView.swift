@@ -11,6 +11,7 @@ struct AnalyticsView: View {
     @Environment(AppContainer.self) private var container
     @Environment(\.navigateToItem) private var navigateToItem
     @State private var viewModel: AnalyticsViewModel?
+    @State private var categoryNavigation = AnalyticsCategoryNavigation()
     @State private var scrollWidth: CGFloat?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .title) private var titleSize = 28
@@ -47,6 +48,13 @@ struct AnalyticsView: View {
         .refreshable {
             await refresh()
         }
+        .sheet(item: $categoryNavigation.selection, onDismiss: {
+            categoryNavigation.finishVisit(in: container)
+        }) { selection in
+            if let viewModel {
+                AnalyticsCategorySheet(model: viewModel, navigation: categoryNavigation, category: selection.id)
+            }
+        }
     }
 
     private func refresh() async {
@@ -57,6 +65,8 @@ struct AnalyticsView: View {
             itemsVersion: identity.itemsVersion,
             temporalRevision: identity.temporalRevision
         ))
+        guard !Task.isCancelled, identity == container.refreshIdentity else { return }
+        categoryNavigation.publishedSource = identity
     }
 
     // MARK: - Content
@@ -323,7 +333,9 @@ struct AnalyticsView: View {
 
     private func categorySection(_ state: AnalyticsScreenState) -> some View {
         AnalyticsCategoryBreakdown(categories: state.categoryBreakdown, currency: state.defaultCurrency,
-                                   status: groupStatus(state.categoryRate))
+                                   status: groupStatus(state.categoryRate)) { category in
+            categoryNavigation.selection = .init(id: category)
+        }
     }
 
     // MARK: - 4. Top Subscriptions
@@ -339,16 +351,7 @@ struct AnalyticsView: View {
                     Button {
                         navigateToItem(row.navigationItem)
                     } label: {
-                        AnalyticsItemRow(
-                            title: row.title,
-                            subtitle: row.subtitle,
-                            amount: row.monthlyAmount,
-                            currency: row.currency,
-                            cycle: .monthly,
-                            providerTemplate: row.providerTemplate,
-                            category: row.category,
-                            normalized: true
-                        )
+                        AnalyticsItemRow(monthly: row)
                     }
                     .buttonStyle(.plain)
 
@@ -454,11 +457,144 @@ struct AnalyticsView: View {
 
 // MARK: - Analytics-local surfaces and rows
 
+// MARK: - Category drill-down
+
+/// A visit owns one details model. Category contents always come from the live screen snapshot.
+@MainActor @Observable
+final class AnalyticsCategoryNavigation {
+    struct Selection: Identifiable {
+        let id: ItemCategory
+    }
+
+    var selection: Selection?
+    var publishedSource: AppContainer.RefreshIdentity?
+    private(set) var details: ItemDetailsViewModel?
+
+    func detail(in model: AnalyticsViewModel, container: AppContainer) -> CategorySpend? {
+        guard let selection, publishedSource == container.refreshIdentity, model.error == nil else { return nil }
+        return model.screenState.categoryDetail(for: selection.id)
+    }
+
+    func shouldDismiss(in model: AnalyticsViewModel, container: AppContainer) -> Bool {
+        guard let selection, details == nil, publishedSource == container.refreshIdentity else { return false }
+        if model.error != nil { return true }
+        let state = model.screenState
+        guard model.isLoaded, !state.isFXPreview else { return false }
+        return state.categoryDetail(for: selection.id) == nil
+    }
+
+    func open(_ id: UUID, in model: AnalyticsViewModel, container: AppContainer) {
+        guard details == nil,
+              let member = detail(in: model, container: container)?.members.first(where: { $0.id == id })
+        else { return }
+        details = container.makeItemDetailsViewModel(item: member.navigationItem)
+    }
+
+    /// The stack pop and the sheet dismissal can both report the end of one visit.
+    func finishVisit(in container: AppContainer) {
+        guard details != nil else { return }
+        details = nil
+        container.itemsVersion += 1
+    }
+}
+
+private struct AnalyticsCategorySheet: View {
+    @Environment(AppContainer.self) private var container
+    let model: AnalyticsViewModel
+    let navigation: AnalyticsCategoryNavigation
+    let category: ItemCategory
+
+    private var path: Binding<[UUID]> {
+        Binding(
+            get: { navigation.details.map { [$0.item.id] } ?? [] },
+            set: { if $0.isEmpty { navigation.finishVisit(in: container) } }
+        )
+    }
+
+    var body: some View {
+        NavigationStack(path: path) {
+            Group {
+                if let spend = navigation.detail(in: model, container: container) {
+                    subscriptions(spend, currency: model.screenState.defaultCurrency)
+                } else {
+                    LoadingStateView()
+                }
+            }
+            .background(SoftClubColor.canvas)
+            .navigationTitle(category.displayName)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { navigation.selection = nil }
+                }
+            }
+            .navigationDestination(for: UUID.self) { id in
+                if let details = navigation.details, details.item.id == id {
+                    ItemDetailsView(viewModel: details)
+                }
+            }
+        }
+        .presentationDetents([.large])
+        .onChange(of: navigation.shouldDismiss(in: model, container: container), initial: true) { _, close in
+            if close { navigation.selection = nil }
+        }
+    }
+
+    private func subscriptions(_ spend: CategorySpend, currency: String) -> some View {
+        let status = MetricStatus(metadata: spend.conversionRate, active: model.isRecalculating)
+        let amount = NormalizedMoneyFormatter.string(amount: spend.monthlyTotal, currencyCode: currency)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: Spacing.md) {
+                VStack(alignment: .leading, spacing: Spacing.xs) {
+                    Text(verbatim: String(localized: "\(spend.itemCount) подписок"))
+                        .font(.subheadline)
+                        .foregroundStyle(SoftClubColor.textSecondary)
+                    Text(verbatim: amount)
+                        .font(.title2.weight(.semibold))
+                        .monospacedDigit()
+                        .accessibilityLabel(Text("В месяц"))
+                        .accessibilityValue(Text(verbatim: amount))
+                    ForEach(status.lines, id: \.self) { line in
+                        Text(verbatim: line).font(.footnote).foregroundStyle(SoftClubColor.textSecondary)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+
+                VStack(spacing: 0) {
+                    ForEach(spend.members) { row in
+                        Button {
+                            navigation.open(row.id, in: model, container: container)
+                        } label: {
+                            AnalyticsItemRow(monthly: row)
+                        }
+                        .buttonStyle(.plain)
+                        if row.id != spend.members.last?.id {
+                            Divider().padding(.leading, SorenListRow.dividerInset)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, Spacing.lg)
+            .padding(.vertical, Spacing.md)
+            .foregroundStyle(SoftClubColor.textPrimary)
+        }
+    }
+}
+
+private extension AnalyticsItemRow {
+    init(monthly row: TopSpendRowModel) {
+        self.init(title: row.title, subtitle: row.subtitle, amount: row.monthlyAmount, currency: row.currency,
+                  cycle: .monthly, providerTemplate: row.providerTemplate, category: row.category, normalized: true)
+    }
+}
+
 struct AnalyticsCategoryBreakdown: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let categories: [CategorySpend]
     let currency: String
     var status = MetricStatus(nil)
+    var select: (ItemCategory) -> Void = { _ in }
 
     var body: some View {
         AnalyticsSurface(title: String(localized: "По категориям")) {
@@ -469,8 +605,15 @@ struct AnalyticsCategoryBreakdown: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(categories) { spend in
-                    categoryRow(spend)
-                        .accessibilityElement(children: .combine)
+                    Button {
+                        select(spend.category)
+                    } label: {
+                        categoryRow(spend)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                            .accessibilityElement(children: .combine)
+                    }
+                    .buttonStyle(.plain)
                 }
             }
             .foregroundStyle(SoftClubColor.textPrimary)
@@ -482,6 +625,10 @@ struct AnalyticsCategoryBreakdown: View {
         let name = Text(verbatim: spend.category.displayName).font(.body)
         let amount = Text(verbatim: NormalizedMoneyFormatter.string(amount: spend.monthlyTotal, currencyCode: currency))
             .font(.subheadline).monospacedDigit().multilineTextAlignment(.trailing)
+        let disclosure = Image(systemName: "chevron.right")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(SoftClubColor.textSecondary)
+            .accessibilityHidden(true)
         return VStack(spacing: Spacing.xs) {
             ViewThatFits(in: .horizontal) {
                 if !dynamicTypeSize.isAccessibilitySize {
@@ -492,6 +639,7 @@ struct AnalyticsCategoryBreakdown: View {
                         }
                         Spacer(minLength: Spacing.sm)
                         amount.fixedSize()
+                        disclosure.padding(.leading, Spacing.xs)
                     }
                 }
                 VStack(spacing: Spacing.xxs) {
@@ -500,8 +648,11 @@ struct AnalyticsCategoryBreakdown: View {
                         name.fixedSize(horizontal: false, vertical: true)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    amount.fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .trailing)
+                    HStack(spacing: Spacing.xs) {
+                        amount.fixedSize(horizontal: false, vertical: true)
+                        disclosure
+                    }
+                    .frame(maxWidth: .infinity, alignment: .trailing)
                 }
             }
             categoryTrack(spend)
